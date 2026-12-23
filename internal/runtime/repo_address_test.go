@@ -21,6 +21,8 @@ func TestCutUserPart(t *testing.T) {
 		{"https://ada:secret@host", "https://host", "ada", "secret"},
 		{"github:https://ada:secret@host/o/r", "github:https://host/o/r", "ada", "secret"},
 		// An @ behind the host is none of ours.
+		{"https://ghp_" + strings.Repeat("x", 36) + "@host/o/r", "https://host/o/r", "", "ghp_" + strings.Repeat("x", 36)},
+		{"https://" + strings.Repeat("a", 40) + ":x-oauth-basic@host/o/r", "https://host/o/r", "", strings.Repeat("a", 40)},
 		{"https://ada:secret@host/o/r@v1", "https://host/o/r@v1", "ada", "secret"},
 		{"https://host/@scope/r?q=a@b", "https://host/@scope/r?q=a@b", "", ""},
 		{"https://host:8443/o/r@v1", "https://host:8443/o/r@v1", "", ""},
@@ -54,6 +56,11 @@ func put(t *testing.T, path, body string) {
 	}
 }
 
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
 func got(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -72,7 +79,7 @@ func TestPrepareCloneFollowsNoLinkOut(t *testing.T) {
 	if err := os.Symlink(filepath.Join(own, ".git"), filepath.Join(clone, ".git")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := prepareClone(clone, "http://10.0.0.2:3000"); err == nil {
+	if _, err := prepareClone(t.TempDir(), clone); err == nil {
 		t.Error("no error")
 	}
 	if c := got(t, filepath.Join(own, ".git", "config")); c != oldConfig {
@@ -97,7 +104,7 @@ func TestCleanStateWhereTheDaemonCannotWrite(t *testing.T) {
 	put(t, filepath.Join(gitea, ".git", "config"), oldConfig)
 	put(t, filepath.Join(typed, ".git", "config"), "[remote \"origin\"]\n\turl = "+address+"\n")
 	put(t, filepath.Join(state, "embedded-gitea", "credentials.json"), `{"clone_url_base":"http://10.0.0.2:3000","admin_pass":"leakme"}`)
-	for path, mode := range map[string]os.FileMode{filepath.Join(gitea, ".git", "config"): 0o444, typed: 0} {
+	for path, mode := range map[string]os.FileMode{filepath.Join(gitea, ".git"): 0o555, typed: 0} {
 		if err := os.Chmod(path, mode); err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +113,7 @@ func TestCleanStateWhereTheDaemonCannotWrite(t *testing.T) {
 	// program itself, which is this test binary with TestCleanStateProgram.
 	program, calls := filepath.Join(bin, "agenity"), filepath.Join(bin, "calls")
 	put(t, program, "#!/bin/sh\nCLEAN_STATE=1 exec '"+os.Args[0]+"' -test.run='^TestCleanStateProgram$' -- \"$@\"\n")
-	put(t, filepath.Join(bin, "podman"), "#!/bin/sh\n[ \"$1\" = unshare ] || exit 0\necho \"$@\" >> '"+calls+"'\nshift\nchmod 700 '"+workspaces+"'/*\nchmod 600 '"+workspaces+"'/*/.git/config\nexec \"$@\"\n")
+	put(t, filepath.Join(bin, "podman"), "#!/bin/sh\n[ \"$1\" = unshare ] || exit 0\necho \"$@\" >> '"+calls+"'\nshift\nchmod 700 '"+workspaces+"'/* '"+workspaces+"'/*/.git\nexec \"$@\"\n")
 	for _, p := range []string{program, filepath.Join(bin, "podman")} {
 		if err := os.Chmod(p, 0o755); err != nil {
 			t.Fatal(err)
@@ -117,7 +124,8 @@ func TestCleanStateWhereTheDaemonCannotWrite(t *testing.T) {
 	CleanStateCommand = []string{program, "clean-state"}
 	t.Cleanup(func() { CleanStateCommand = nil })
 
-	if _, err := New(state); err != nil {
+	r, err := New(state)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if want := "unshare " + program + " clean-state " + state + "\n"; got(t, calls) != want {
@@ -127,11 +135,15 @@ func TestCleanStateWhereTheDaemonCannotWrite(t *testing.T) {
 	if strings.Contains(c, "leakme") || !strings.Contains(c, `[credential "http://10.0.0.2:3000"]`) {
 		t.Errorf("the clone of the embedded Gitea has %s", c)
 	}
-	if c := got(t, filepath.Join(WorkspaceDir(state, "https://git.example.org/o/r.git"), ".git", "config")); strings.Contains(c, "leakme") {
+	if c := got(t, filepath.Join(typed, ".git", "config")); strings.Contains(c, "leakme") {
 		t.Errorf("the other clone has %s", c)
 	}
-	if exists(typed) {
-		t.Error("the folder with the password in its name is still there")
+	// What the other program stored is there for the agents.
+	if env := r.prepareWorkspace(typed); len(env) != 1 || !strings.HasSuffix(env[0], "=ada:leakme") {
+		t.Errorf("an agent gets %q", env)
+	}
+	if e := r.Events(0); len(e) != 1 {
+		t.Errorf("%d events about a folder with a password in its name, want one", len(e))
 	}
 }
 
@@ -145,21 +157,50 @@ func TestCleanStateProgram(t *testing.T) {
 	}
 }
 
-// Two clones of one repository, one with the password in its name: both stay.
-func TestCleanStateKeepsBothClones(t *testing.T) {
+// A folder keeps the name that an earlier version gave it, with its work. While
+// that name holds a password, each start says so, once, and without the password.
+func TestFolderNamedAfterAPassword(t *testing.T) {
+	t.Setenv("CHEPHERD_FORCE_BAREEXEC", "1")
 	state := t.TempDir()
-	const address, clean = "https://ada:leakme@git.example.org/o/r.git", "https://git.example.org/o/r.git"
-	for a, work := range map[string]string{address: "old", clean: "new"} {
-		put(t, filepath.Join(WorkspaceDir(state, a), ".git", "config"), "[remote \"origin\"]\n\turl = "+a+"\n")
-		put(t, filepath.Join(WorkspaceDir(state, a), "work.txt"), work)
+	const clean = "https://git.example.org/o/r.git"
+	names := map[string]string{ // name of the folder → address in its settings
+		SanitizeID("https://ada:leakme@git.example.org/o/r.git"):                    "https://ada:leakme@git.example.org/o/r.git",
+		SanitizeID("gitea:https://ada:leakme@git.example.org/o/r.git"):              "https://ada:leakme@git.example.org/o/r.git",
+		SanitizeID("https://ada:leakme%40x@git.example.org/o/r.git"):                clean, // cleaned before
+		SanitizeID("https://leakme" + strings.Repeat("0", 40) + "@git.example.org"): "https://leakme" + strings.Repeat("0", 40) + "@git.example.org",
 	}
-	if err := CleanState(state); err != nil {
-		t.Fatal(err)
+	for name, address := range names {
+		put(t, filepath.Join(state, "workspaces", name, ".git", "config"), "[remote \"origin\"]\n\turl = "+address+"\n")
+		put(t, filepath.Join(state, "workspaces", name, "work.txt"), name)
 	}
-	if w := got(t, filepath.Join(WorkspaceDir(state, clean), "work.txt")); w != "new" {
-		t.Errorf("the clone of now has the work %q", w)
+	for name, address := range map[string]string{ // nothing to say
+		SanitizeID(clean): clean,
+		SanitizeID("https://ada@bitbucket.org/o/r.git"): "https://ada@bitbucket.org/o/r.git",
+		"embedded-demo": "http://chepherd-admin:leakme@10.0.0.2:3000/chepherd-admin/demo.git",
+	} {
+		put(t, filepath.Join(state, "workspaces", name, ".git", "config"), "[remote \"origin\"]\n\turl = "+address+"\n")
 	}
-	if w := got(t, filepath.Join(WorkspaceDir(state, clean)+"-2", "work.txt")); w != "old" {
-		t.Errorf("the clone from before has the work %q", w)
+	for _, when := range []string{"first", "second"} {
+		r, err := New(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := r.Events(0)
+		if len(events) != len(names) {
+			t.Errorf("%s start: %d events, want %d", when, len(events), len(names))
+		}
+		for _, e := range events {
+			if !strings.Contains(e.Body, " https://git.example.org") || !strings.Contains(e.Body, "-git-example-org") || strings.Contains(e.Body, "leakme") || strings.Contains(e.Body, "ada") {
+				t.Errorf("%s start: the event says %s", when, e.Body)
+			}
+		}
+		for name := range names {
+			if w := got(t, filepath.Join(state, "workspaces", name, "work.txt")); w != name {
+				t.Errorf("%s start: the work is %q", when, w)
+			}
+			if c := got(t, filepath.Join(state, "workspaces", name, ".git", "config")); strings.Contains(c, "leakme") {
+				t.Errorf("%s start: the settings are %q", when, c)
+			}
+		}
 	}
 }

@@ -7,9 +7,17 @@ os.makedirs('shots', exist_ok=True)
 sh = lambda c: subprocess.run(c, shell=True, capture_output=True, text=True)
 out = lambda k, v: print(f'RESULT walk {k}: {v}', flush=True)
 B = 'http://127.0.0.1:8082'
-sh('sudo rm -rf /tmp/vol3; mkdir -p /tmp/vol3; sudo chown 1000:1000 /tmp/vol3')
-r = sh('docker run -d --name walk --user 1000:1000 --cpus 1 --memory 2g -p 8082:8080 -v /tmp/vol3:/var/chepherd/state '
-       '-e CHEPHERD_AUTH_MODE=none -e CHEPHERD_DEFAULT_MODEL=claude-opus-4-7 -e KUBERNETES_SERVICE_HOST= -e CHEPHERD_CLAUDE_CREDS_PATH=/tmp/lookup.json '
+# The home on the volume, the onboarding file and the daemon's lookup file, as the chart's first container writes them.
+H = '/tmp/vol3/claude-home'
+trust = {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True}
+sh(f'sudo rm -rf /tmp/vol3 /tmp/lookup3; mkdir -p {H}/.claude /tmp/lookup3')
+json.dump({'hasCompletedOnboarding': True, 'bypassPermissionsModeAccepted': True, 'autoPermissionsNotificationCount': 99,
+           'projects': {'/var/chepherd/repo': trust, '/home/chepherd': trust}}, open(H + '/.claude.json', 'w'))
+json.dump({'claudeAiOauth': {'accessToken': 'daemon-lookup-placeholder', 'expiresAt': 4102444800000}}, open('/tmp/lookup3/credentials.json', 'w'))
+sh('sudo chown -R 1000:1000 /tmp/vol3 /tmp/lookup3')
+r = sh('docker run -d --name walk --user 1000:1000 --cpus 1 --memory 2g -p 8082:8080 -v /tmp/vol3:/var/chepherd/state -v /tmp/vol3/claude-home/.claude:/home/chepherd/.claude '
+       '-v /tmp/vol3/claude-home/.claude.json:/home/chepherd/.claude.json -v /tmp/lookup3:/var/chepherd/daemon-lookup:ro '
+       '-e CHEPHERD_AUTH_MODE=none -e CHEPHERD_DEFAULT_MODEL=claude-opus-4-7 -e KUBERNETES_SERVICE_HOST= -e CHEPHERD_CLAUDE_CREDS_PATH=/var/chepherd/daemon-lookup/credentials.json '
        '-e ANTHROPIC_BASE_URL=http://127.0.0.1:9991 '
        'img run --headless --listen 0.0.0.0:8080 --state-dir /var/chepherd/state --no-shepherd --agent claude-code')
 if r.returncode: sys.exit(r.stderr)

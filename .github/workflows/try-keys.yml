@@ -1,0 +1,30 @@
+name: try-keys
+on: {push: {branches: [try/keys]}}
+permissions: {contents: read}
+jobs:
+  real:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix: {way: [podman, podman-remote, docker, gitea]}
+    env: {CHEPHERD_CONTAINER_NETWORK: host}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25'}
+      - name: Small agent image with the real entrypoint
+        run: |
+          mkdir img && cp scripts/agent-entrypoint.sh img/ep.sh && chmod 755 img/ep.sh
+          printf 'FROM docker.io/library/debian:stable-slim\nRUN useradd -m agent\nCOPY ep.sh /ep.sh\nENTRYPOINT ["/ep.sh"]\n' > img/Dockerfile
+          podman --version; docker --version
+          if [ "${{ matrix.way }}" = docker ]; then docker build -q -t chepherd-agent:latest img; else podman build -q -t chepherd-agent:latest img; fi
+      - if: matrix.way == 'podman-remote'
+        run: |
+          sudo mkdir -p /run/host-podman && sudo chown "$USER" /run/host-podman
+          nohup podman system service --time=0 unix:///run/host-podman/podman.sock > /dev/null 2>&1 &
+          sleep 3; ls -l /run/host-podman
+      - if: matrix.way != 'gitea'
+        run: ZZ_ENGINE=$(echo ${{ matrix.way }} | cut -d- -f1) go test ./internal/runtime -run TestZZReal -v -count=1
+      - if: matrix.way == 'gitea'
+        run: sudo -E env "PATH=$PATH" CHEPHERD_CONTAINER_NETWORK=bridge ZZ_GITEA=1 go test ./internal/runtime -run TestZZGitea -v -count=1

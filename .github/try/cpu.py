@@ -1,7 +1,7 @@
 """The chart's image with less CPU: how long starts take, and whether /healthz answers within a second, as the kubelet asks it."""
 import json,os,subprocess,sys,threading,time,urllib.request
 C=os.environ['CPUS']; U='http://127.0.0.1:8081'
-def sh(c): return subprocess.run(c,shell=True,capture_output=True,text=True)
+def sh(c): return subprocess.run(c,shell=True,capture_output=True,text=True,errors='replace')
 sh('sudo rm -rf /tmp/vol2; mkdir -p /tmp/vol2; sudo chown 1000:1000 /tmp/vol2')
 t0=time.time()
 r=sh(f"docker run -d --name size --user 1000:1000 --cpus {C} --memory 2g --add-host host.containers.internal:127.0.0.1 -p 8081:8080 -v /tmp/vol2:/var/chepherd/state "
@@ -39,7 +39,7 @@ def round_(tag,names):
     print(f'RESULT cpus {C} {tag}: quiet after {calm and round(calm)} s, {usage()-u0:.1f} s of CPU, healthz slowest {max(lat):.2f} s, middle {lat[len(lat)//2]*1000:.0f} ms, {miss} of {miss+len(lat)} later than 1 s, {worst} in a row',flush=True)
 PS=r"""for p in /proc/[0-9]*; do [ -r $p/stat ] && echo "$(cut -d')' -f2- $p/stat | awk '{print $12+$13}') ${p#/proc/} $(tr '\\0' ' ' < $p/cmdline | cut -c1-110)"; done"""
 def procs():
-    r=subprocess.run(['docker','exec','size','sh','-c',PS.replace('\\\\','\\')],capture_output=True,text=True).stdout
+    r=subprocess.run(['docker','exec','size','sh','-c',PS.replace('\\\\','\\')],capture_output=True,text=True,errors='replace').stdout
     return {l.split(' ',2)[1]:(int(l.split(' ',2)[0]),l.split(' ',2)[2]) for l in r.splitlines() if len(l.split(' ',2))==3 and l.split(' ',2)[0].isdigit()}
 def spy():
     for at in (15,45,75,120):

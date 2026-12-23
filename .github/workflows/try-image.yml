@@ -9,8 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: released-0.9.5, ref: 770ed25e361078bf18eea3fb1c08c8e3b83fd833, claude: 2.1.185}
-          - {name: main-now, ref: c31452c59207127447ce8c2fd334f51116f4e929, claude: 2.1.185}
+          - {name: wizard-repair, ref: b001194b815e436c855c81859a69b2f069e4809e, claude: 2.1.185}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4

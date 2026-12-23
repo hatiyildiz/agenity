@@ -98,6 +98,23 @@ with sync_playwright() as p:
     step('to step 6', go)
     step('step 6', lambda: ' '.join(dlg.inner_text().split())[:600])
     step('launch', lambda: (nxt().click(), page.wait_for_timeout(15000), ' '.join((dlg.inner_text() if dlg.count() else page.locator('body').inner_text()).split())[:700])[-1])
+    repo = '/var/chepherd/state/workspaces/embedded-proof'
+    step('the repository on disk', lambda: ' '.join(sh(f'docker exec walk git -C {repo} log --oneline --stat --all; docker exec walk git -C {repo} status --short --branch; docker exec walk ls -la {repo}').stdout.split())[:500] or 'NOTHING THERE')
+    step('page after the launch', lambda: (page.goto(B + '/app/'), page.wait_for_timeout(9000), f'{page.locator(".xterm").count()} terminals; ' + ' '.join(page.locator('body').inner_text().split())[:400])[-1])
+
+    def team():
+        page.locator('button[title="Spawn agents"]').first.click(); page.wait_for_timeout(900)
+        dlg.locator('.template-grid .card').nth(2).click(); nxt().click(); page.wait_for_timeout(600)
+        dlg.locator('.repo-providers-grid button').first.click(); page.wait_for_timeout(900)
+        dlg.locator('#new-sb').fill('proof'); page.wait_for_timeout(400)
+        for w in (500, 500, 1200): nxt().click(); page.wait_for_timeout(w)
+        s = dlg.locator('select')
+        for i in range(s.count()):
+            o = [x for x in s.nth(i).locator('option').all() if x.get_attribute('value') and not x.is_disabled()]
+            if o: s.nth(i).select_option(o[0].get_attribute('value'))
+        page.wait_for_timeout(400); nxt().click(); page.wait_for_timeout(900); nxt().click(); page.wait_for_timeout(22000)
+        return ' '.join((dlg.inner_text() if dlg.count() else page.locator('body').inner_text()).split())[:600]
+    step('a team of three in the same repository', team)
     step('sessions after the launch', lambda: json.dumps([{k: s.get(k) for k in ('name', 'agent', 'role', 'team', 'cwd', 'exited')} for s in api('GET', '/api/v1/sessions')['sessions'] or []])[:600])
     step('start one agent without the wizard', lambda: str(api('POST', '/api/v1/sessions', {'Name': 'helper', 'Agent': 'claude-code', 'Team': 'default', 'Role': 'worker'}))[:200])
     step('dashboard with an agent', lambda: (page.goto(B + '/app/'), page.wait_for_timeout(12000), f'{page.locator(".xterm").count()} terminals on the page')[-1])

@@ -68,7 +68,7 @@ type Server struct {
 	// was in the shared home when the sign-in began.
 	tokenBefore sync.Map
 	signIns     signIns           // running sign-in helpers (sign_in_helper.go)
-	cloning     sync.Map          // folder → the lock of gitClone
+	cloning     sync.Map          // folder → *cloneRun
 	Auth      auth.AuthProvider // optional: auth provider (nil = no token validation, dev only)
 	AuthToken string            // bearer token required on /api/v1/* (#139) — empty disables enforcement
 	Profile   *profile.Profile  // optional: deployment profile, surfaced via /healthz (#129)
@@ -1141,7 +1141,7 @@ func (s *Server) collectVCSTokenEnv(providerID string) []string {
 // cloneURL, when non-empty, is the specific repo URL the operator selected
 // in the Stage 2 discovery tree (#651). It overrides the provider's generic
 // base RepoURL (e.g. "https://github.com") so git clone targets the right repo.
-func (s *Server) resolveProviderCwd(providerID, fallbackCwd, cloneURL string) (string, error) {
+func (s *Server) resolveProviderCwd(ctx context.Context, providerID, fallbackCwd, cloneURL string) (string, error) {
 	providerID = runtime.WithoutUser(providerID) // it holds an address
 	if providerID == "" {
 		if fallbackCwd == "" {
@@ -1193,7 +1193,7 @@ func (s *Server) resolveProviderCwd(providerID, fallbackCwd, cloneURL string) (s
 	// path, deriving the repo name from the wizard's cwd basename
 	// (cwd is /home/chepherd/repos/<owner>/<repo> → <repo>).
 	if providerID == string(runtime.GitProviderEmbedded) {
-		return s.resolveEmbeddedCwd(repoNameFromCwd(fallbackCwd), fallbackCwd)
+		return s.resolveEmbeddedCwd(ctx, repoNameFromCwd(fallbackCwd), fallbackCwd)
 	}
 	providers, err := runtime.LoadGitProviders(s.rt.StateDir())
 	if err != nil {
@@ -1206,7 +1206,7 @@ func (s *Server) resolveProviderCwd(providerID, fallbackCwd, cloneURL string) (s
 		if p.Kind == runtime.GitProviderEmbedded {
 			// Embedded Gitea (#137) — ensure the sidecar container is
 			// running, then clone the workspace repo into the state dir.
-			return s.resolveEmbeddedCwd(p.DisplayName, fallbackCwd)
+			return s.resolveEmbeddedCwd(ctx, p.DisplayName, fallbackCwd)
 		}
 		// External provider — clone if needed, return clone path.
 		// #651: use the caller-supplied cloneURL (specific repo selected
@@ -1222,27 +1222,21 @@ func (s *Server) resolveProviderCwd(providerID, fallbackCwd, cloneURL string) (s
 		// Derive workspace dir from the effective URL so each repo gets
 		// its own directory (provider ID is non-unique across repos from
 		// the same provider token).
-		dirKey := address
-		if dirKey == "" {
-			dirKey = p.ID
-		}
-		dir := runtime.WorkspaceDir(s.rt.StateDir(), dirKey)
+		dir := runtime.WorkspaceDir(s.rt.StateDir(), cmp.Or(address, p.ID))
 		if password == "" {
 			// https://name@host (Bitbucket gives such addresses out): until 0.9.5
 			// the name was in the folder's name too. That clone is used again.
 			old := runtime.WorkspaceDir(s.rt.StateDir(), effectiveCloneURL)
-			if _, err := os.Stat(filepath.Join(old, ".git")); p.Token != "" && p.Token != user && !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(old, ".git")); user != "" && !os.IsNotExist(err) {
 				dir = old
 			}
 			// The stored token goes over plain http only to the server that it was
-			// registered for. Without one it is https://TOKEN@host.
-			if p.Token != "" && (strings.HasPrefix(address, "https://") || sameServer(address, p.RepoURL)) {
-				user, password = p.User, p.Token
-			} else {
-				user, password = "", user
+			// registered for.
+			if server := runtime.GitServer(address); strings.HasPrefix(server, "https:") || server != "" && server == runtime.GitServer(p.RepoURL) {
+				user, password = cmp.Or(user, p.User), p.Token
 			}
 		}
-		return dir, s.gitClone(dir, address, user, password)
+		return dir, s.gitClone(ctx, dir, address, user, password)
 	}
 	if fallbackCwd == "" {
 		fallbackCwd, _ = os.UserHomeDir()
@@ -1259,7 +1253,7 @@ var ensureEmbeddedGiteaFn = runtime.EnsureEmbeddedGitea
 // named repo into the state dir, and returns the clone path. Shared by the
 // virtual built-in-sandbox path (#682) and the persisted embedded-provider
 // path. An empty repoName falls back to "workspace".
-func (s *Server) resolveEmbeddedCwd(repoName, fallbackCwd string) (string, error) {
+func (s *Server) resolveEmbeddedCwd(ctx context.Context, repoName, fallbackCwd string) (string, error) {
 	if repoName == "" {
 		repoName = "workspace"
 	}
@@ -1271,42 +1265,35 @@ func (s *Server) resolveEmbeddedCwd(repoName, fallbackCwd string) (string, error
 		return fallbackCwd, fmt.Errorf("embedded gitea: %w", err)
 	}
 	dir := sandboxDir(s.rt.StateDir(), repoName)
-	return dir, s.gitClone(dir, info.CloneURLForRepo(repoName), info.AdminUser, info.AdminPass)
+	return dir, s.gitClone(ctx, dir, info.CloneURLForRepo(repoName), info.AdminUser, info.AdminPass)
+}
+
+// cloneRun is a clone in progress.
+type cloneRun struct {
+	done chan struct{}
+	err  error
 }
 
 // gitClone clones a repository into dir, unless one is there. The agents of a
-// team ask for it at the same moment: the first one clones, the others wait.
-//
-// #138 — user and password go to git through GIT_ASKPASS, a short-lived script
-// that prints them. They are never in the URL, so they are not on the command
-// line, which the whole machine can read, and not in .git/config.
-func (s *Server) gitClone(dir, address, user, password string) error {
-	lock, _ := s.cloning.LoadOrStore(dir, new(sync.Mutex))
-	lock.(*sync.Mutex).Lock()
-	defer lock.(*sync.Mutex).Unlock()
-	if _, err := os.Stat(filepath.Join(dir, ".git")); !os.IsNotExist(err) {
-		return nil
+// team ask for it at the same moment: the first one clones, the others wait and
+// get its answer. A request that is cancelled does not wait; the clone goes on.
+func (s *Server) gitClone(ctx context.Context, dir, address, user, password string) error {
+	run := &cloneRun{done: make(chan struct{})}
+	if first, waits := s.cloning.LoadOrStore(dir, run); waits {
+		run = first.(*cloneRun)
+	} else {
+		go func() {
+			run.err = s.rt.CloneRepository(dir, address, user, password)
+			s.cloning.Delete(dir)
+			close(run.done)
+		}()
 	}
-	_ = os.MkdirAll(dir, 0o755) // the folder above is closed, see CleanState
-	args, env := []string{"clone", "--depth=1", address, dir}, os.Environ()
-	if password != "" {
-		// With a token the name is only a placeholder.
-		script, cleanup, err := writeAskpassHelper(cmp.Or(user, "oauth2"), password)
-		if err != nil {
-			return fmt.Errorf("askpass setup: %w", err)
-		}
-		defer cleanup()
-		env = append(env, "GIT_ASKPASS="+script, "GIT_TERMINAL_PROMPT=0")
-		// No helper of the machine: it could answer with another account, or
-		// store what the script says.
-		args = append([]string{"-c", "credential.helper="}, args...)
+	select {
+	case <-run.done:
+		return run.err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	cmd := exec.Command("git", args...)
-	cmd.Env = env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git clone failed: %w\n%s", err, out)
-	}
-	return nil
 }
 
 // repoNameFromCwd extracts the repo name from a wizard-supplied cwd of the
@@ -1318,39 +1305,6 @@ func repoNameFromCwd(cwd string) string {
 		return ""
 	}
 	return filepath.Base(strings.TrimRight(cwd, "/"))
-}
-
-// sameServer tells whether two addresses lead to one server in the same way.
-func sameServer(a, b string) bool {
-	x, errX := url.Parse(a)
-	y, errY := url.Parse(b)
-	return errX == nil && errY == nil && x.Host != "" && x.Scheme == y.Scheme && x.Host == y.Host
-}
-
-// writeAskpassHelper creates a chmod-0700 shell script that prints the user or
-// the password, as git asks; returns its path + a cleanup func. Used as
-// GIT_ASKPASS so neither lands in .git/config (#138).
-func writeAskpassHelper(user, password string) (string, func(), error) {
-	f, err := os.CreateTemp("", "chepherd-askpass-*.sh")
-	if err != nil {
-		return "", func() {}, err
-	}
-	// In single quotes the shell reads nothing but the quote itself.
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-	if _, err := fmt.Fprintf(f, "#!/bin/sh\ncase \"$1\" in\nUsername*) printf '%%s' %s ;;\n*) printf '%%s' %s ;;\nesac\n", quote(user), quote(password)); err != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return "", func() {}, err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(f.Name())
-		return "", func() {}, err
-	}
-	if err := os.Chmod(f.Name(), 0o700); err != nil {
-		os.Remove(f.Name())
-		return "", func() {}, err
-	}
-	return f.Name(), func() { os.Remove(f.Name()) }, nil
 }
 
 // listSessionsMerged combines live runtime sessions with persisted
@@ -1458,7 +1412,7 @@ func (s *Server) sessionsRoot(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		cwd, err := s.resolveProviderCwd(req.ProviderID, req.Cwd, req.CloneURL)
+		cwd, err := s.resolveProviderCwd(r.Context(), req.ProviderID, req.Cwd, req.CloneURL)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -2577,7 +2531,10 @@ func (s *Server) templateApply(w http.ResponseWriter, r *http.Request) {
 	if team == "" {
 		team = p.Name
 	}
-	cwd, _ := s.resolveProviderCwd(req.ProviderID, req.Cwd, req.CloneURL)
+	cwd, _ := s.resolveProviderCwd(r.Context(), req.ProviderID, req.Cwd, req.CloneURL)
+	if r.Context().Err() != nil {
+		return // nobody waits for the team any more, and its clone may not be complete
+	}
 	if cwd == "" {
 		cwd = os.Getenv("HOME")
 	}

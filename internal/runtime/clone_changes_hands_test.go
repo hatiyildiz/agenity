@@ -128,8 +128,8 @@ func TestCleanStateOpensTheClonesForTheDaemonOnly(t *testing.T) {
 	}
 }
 
-// Where the daemon cannot read the settings of a clone, an agent keeps its right
-// to push to the embedded Gitea, and no other clone gets the password.
+// Where the daemon cannot read the settings of a clone, its name tells which
+// login its agents get.
 func TestPushRightInACloneThatCannotBeRead(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root can read everything")
@@ -140,13 +140,22 @@ func TestPushRightInACloneThatCannotBeRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string][]string{"embedded-demo": {giteaPasswordEnv + "=made-up"}, "https---git-example-org-o-r": nil} {
+	server := &GitProvider{ID: "gitea:https://git.example.org", Kind: GitProviderGitea, RepoURL: "https://git.example.org", Token: "stored"}
+	if err := SaveGitProviders(state, []*GitProvider{server}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][]string{
+		"embedded-demo":                {"AGENITY_GIT_BUILTIN=chepherd-admin:made-up"},
+		"https---git-example-org-o-r":  {server.login().env()},
+		"https---git-example-org2-o-r": nil,
+		"http---10-0-0-3-3000-o-r":     nil,
+	} {
 		dir := filepath.Join(state, "workspaces", name)
 		put(t, filepath.Join(dir, ".git", "config"), "")
 		if err := os.Chmod(filepath.Join(dir, ".git", "config"), 0); err != nil {
 			t.Fatal(err)
 		}
-		if env := r.prepareWorkspace(dir); env != nil {
+		if env := r.prepareWorkspace(dir); name == "embedded-demo" && env != nil {
 			t.Errorf("%s: %q, but there is no Gitea", name, env)
 		}
 		put(t, filepath.Join(state, "embedded-gitea", "credentials.json"), `{"clone_url_base":"http://10.0.0.2:3000","admin_pass":"made-up"}`)

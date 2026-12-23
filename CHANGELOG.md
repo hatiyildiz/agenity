@@ -30,6 +30,7 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 - When several agents called tools at the same time, a call could go on under another agent's name: a message named the wrong sender, `get_task` refused the recipient, and an agent could stop a session with another agent's role. Each call now keeps the name of the agent that made it.
 - In a repository that Agenity made or cloned, `.mcp.json` and `graphify-out/` showed up as new files, so an agent could commit them. Git now leaves them out there. In a folder of your own nothing changes: add them to its `.gitignore` if you want the same.
 - With podman and Agenity directly on the machine, only the first agent started in a repository cloned from GitHub or another git server. A second one, or the first one again, ended with `fork/exec …/podman: permission denied`. They start now, and the dashboard goes on showing the branch and the link of the repository.
+- An agent can fetch from and push to a repository that was cloned with a stored token. It had the token only as `GITHUB_TOKEN` and the like, which git does not read. In such a clone git now uses the account that is stored for the git server, not one of your machine.
 - With podman, agents could write in a cloned repository only when the state folder ended in `/state/chepherd`, so not with the one that Agenity takes by itself (`~/.local/state/chepherd-v05`). Every `--state-dir` works now.
 
 ### Security
@@ -48,7 +49,24 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
   3. Replace the daemon's own token: stop the daemon, delete `auth.printed` in its state folder, and start it again. The folder is `~/.local/state/chepherd` with `scripts/start.sh`, `~/.local/state/chepherd-v08` with `compose.yaml`, otherwise `~/.local/state/chepherd-v05` or your `--state-dir`. The old token stops working. **The daemon prints the new one, so the log of that start holds it:** delete that log too, or keep it as safe as the token. Then start the agents again and sign in to the dashboard with the new token.
 - A variable that you store for the agents, such as `PATH`, `DOCKER_HOST` or `HTTPS_PROXY`, reaches the agent and does not change how podman or docker itself runs. A few cannot be passed and are left out, and the log then names them: one that the container sets itself (`HOME`, `TERM`), one whose name ends in `*`, and a shell function (`BASH_FUNC_…`).
 - The password of the embedded Gitea was on the command line that makes its account. Gitea now makes the password up itself. An account that is there already keeps its password.
-- **A password in the address of a repository was shown and stored in clear, in every version since 0.9.0.** With podman or docker, "Built-in" as the place for the code put the password of the embedded Gitea into the address. The same happened to an address that you typed with a name and password or a token in it (`https://name:password@host/…`). It could be read in the machine's process list while the repository was cloned, in `.git/config` of the clone, in the state folder, in the dashboard and the API, and by the other agents of the team. Now git gets the password another way, and a typed one is stored encrypted as the token of that git server. At its first start this version takes the passwords out of what is already there; your work in the clones stays. What to do: replace each password or token that you typed in an address. For Gitea, if others use the machine or could see the dashboard: change the password of `chepherd-admin` in Gitea, write the new one as `admin_pass` into `embedded-gitea/credentials.json` in the state folder, and start the daemon again.
+- **A password in the address of a repository stood in clear, in every version since 0.9.0.** That is each name with a password, and each token, that you typed in an address (`https://name:password@host/…`, `https://token@host/…`), and with podman or docker the password of the built-in Gitea.
+
+  | Where | Versions |
+  |---|---|
+  | the process list of the machine; `.git/config` of the clone; the state folder; the dashboard and the API, and so the other agents | all since 0.9.0 |
+  | the name of the clone's folder (not for Gitea) | all since 0.9.0 |
+  | the daemon's log, at each start of an agent in such a folder | builds of `main` since 30 May 2026, the tag v0.9.4, 0.9.5 |
+
+  Now git gets the password in a variable of the agent, and one that you type is stored encrypted, as the token of that git server. At its start this version does the same with the passwords in the addresses of old clones, and takes them out there. If it cannot store one, it leaves that clone as it is and says so in the log. It does not look into submodules or into a second repository inside a clone.
+
+  **Old folders keep their names**, so that no work is lost. If a name holds a password, the log and an event in the dashboard say so at each start of the daemon, with the address of the repository. While agents work in such a folder, its name still shows in the process list, the log and the dashboard. A saved team goes on in its old folder. If you choose the repository again, it is cloned into a new folder, and what was not pushed is only in the old one.
+
+  What to do:
+  1. Replace each password and token that you typed in an address, at the git server. Then remove the old one in the settings, under "Accounts & Providers", and connect the git server again with the new one.
+  2. Push the work in the folders that the log names, then delete them.
+  3. Delete the old logs of the daemon, and copies of them.
+
+  The password of the built-in Gitea stays the same; Agenity cannot replace it yet.
 - `chepherd-runner` wrote the arguments of its agent to its log. It now writes how many there are. If one of them was a key, delete the old logs of the runner and replace the key.
 
 ## [0.9.5] — 2026-12-23

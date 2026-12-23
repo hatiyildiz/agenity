@@ -295,7 +295,7 @@ func ensureGiteaRepo(info *EmbeddedGiteaInfo, name string) error {
 }
 
 // CloneURLForRepo is the clone URL of a repository, without the password; see
-// giteaHelper for how an agent gets that. Format: http://<host>:<port>/<user>/<repo>.git
+// gitLogin for how an agent gets that. Format: http://<host>:<port>/<user>/<repo>.git
 func (g *EmbeddedGiteaInfo) CloneURLForRepo(repoName string) string {
 	return fmt.Sprintf("%s/%s/%s.git", g.CloneURLBase, g.AdminUser, repoName)
 }

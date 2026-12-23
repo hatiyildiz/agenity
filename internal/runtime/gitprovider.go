@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/hkdf"
@@ -44,6 +45,9 @@ type GitProvider struct {
 	DisplayName  string          `json:"display_name"`  // user-facing label
 	RegisteredAt time.Time       `json:"registered_at"`
 }
+
+// gitProvidersMu guards a change of the list, from its reading to its writing.
+var gitProvidersMu sync.Mutex
 
 func gitProvidersPath(stateDir string) string {
 	return filepath.Join(stateDir, "git-providers.json")
@@ -173,7 +177,12 @@ func SaveGitProviders(stateDir string, providers []*GitProvider) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(gitProvidersPath(stateDir), b, 0o600)
+	// Complete or not at all: a password from an old clone may be nowhere else.
+	path := gitProvidersPath(stateDir)
+	if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
 }
 
 // deriveProviderKey returns a 32-byte AES key for git-providers.json
@@ -300,6 +309,8 @@ func aesDecrypt(key []byte, enc string) (string, error) {
 
 // UpsertGitProvider adds or replaces a provider by ID.
 func UpsertGitProvider(stateDir string, p *GitProvider) error {
+	gitProvidersMu.Lock()
+	defer gitProvidersMu.Unlock()
 	providers, err := LoadGitProviders(stateDir)
 	if err != nil {
 		return err
@@ -316,6 +327,8 @@ func UpsertGitProvider(stateDir string, p *GitProvider) error {
 
 // DeleteGitProvider removes a provider by ID.
 func DeleteGitProvider(stateDir string, id string) error {
+	gitProvidersMu.Lock()
+	defer gitProvidersMu.Unlock()
 	providers, err := LoadGitProviders(stateDir)
 	if err != nil {
 		return err

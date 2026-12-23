@@ -13,11 +13,12 @@ import (
 
 func TestGitServersFromBeforeLoseThePassword(t *testing.T) {
 	const address = "https://ada:leakme-typed@git.example.org"
+	token := "leakme" + strings.Repeat("0", 40)
 	state := t.TempDir()
 	if err := SaveGitProviders(state, []*GitProvider{
 		{ID: "gitea:" + address, Kind: GitProviderGitea, RepoURL: address, DisplayName: address},
 		{ID: "gitlab:" + address, Kind: GitProviderGitLab, RepoURL: address, DisplayName: "mine", Token: "stored"},
-		{ID: "github:https://leakme-token@github.com", Kind: GitProviderGitHub, RepoURL: "https://leakme-token@github.com", DisplayName: "hub"},
+		{ID: "github:https://" + token + "@github.com", Kind: GitProviderGitHub, RepoURL: "https://" + token + "@github.com", DisplayName: "hub"},
 		// The same server twice, once without the password: the later one stays.
 		{ID: "bitbucket:" + address, Kind: GitProviderBitbucket, RepoURL: address, DisplayName: address},
 		{ID: "bitbucket:https://git.example.org", Kind: GitProviderBitbucket, RepoURL: "https://git.example.org", DisplayName: "new", Token: "new"},
@@ -28,7 +29,7 @@ func TestGitServersFromBeforeLoseThePassword(t *testing.T) {
 	want := map[string]string{ // id → address, name, token
 		"gitea:https://git.example.org":     "https://git.example.org https://git.example.org leakme-typed",
 		"gitlab:https://git.example.org":    "https://git.example.org mine stored",
-		"github:https://github.com":         "https://github.com hub leakme-token",
+		"github:https://github.com":         "https://github.com hub " + token,
 		"bitbucket:https://git.example.org": "https://git.example.org new new",
 		"embedded":                          " crew ",
 	}

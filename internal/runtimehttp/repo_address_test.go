@@ -319,11 +319,15 @@ func TestCloneFromBeforeIsCleanedAndStillPushes(t *testing.T) {
 }
 
 func TestTypedPasswordIsInNoAddress(t *testing.T) {
-	for name, login := range map[string]*url.Userinfo{
-		"name and password": url.UserPassword("ada", typedPassword),
-		"token as the name": url.User(typedPassword), // https://TOKEN@host/…
+	for name, typedPassword := range map[string]string{
+		"name and password": typedPassword,
+		"token as the name": leak + strings.Repeat("0", 40), // https://TOKEN@host/…
 	} {
 		t.Run(name, func(t *testing.T) {
+			login := url.UserPassword("ada", typedPassword)
+			if name == "token as the name" {
+				login = url.User(typedPassword)
+			}
 			h := newGitHost(t, "ada", typedPassword)
 			h.mu.Lock()
 			h.anyName = name == "token as the name"
@@ -350,7 +354,7 @@ func TestTypedPasswordIsInNoAddress(t *testing.T) {
 				"clone_url": h.withLogin(t, login, "/ada/demo.git"), "agent_args": []string{"-c", "echo \"$GITEA_TOKEN\" > \"$HOME/token\"; sleep 30"}})
 			// The next one is chosen from the list of the stored server: its
 			// address has no name and no password.
-			if _, err := s.resolveProviderCwd(made.ID, "", h.url+"/ada/demo"); err != nil {
+			if _, err := s.resolveProviderCwd(t.Context(), made.ID, "", h.url+"/ada/demo"); err != nil {
 				t.Errorf("the next clone: %v", err)
 			}
 			noPassword(t, s, h, state)
@@ -385,35 +389,47 @@ func startedAgain(t *testing.T, state string) *Server {
 	return New(rt)
 }
 
-// Until 0.9.5 the whole address was the name of the clone's folder.
+// Until 0.9.5 the whole address was the name of the clone's folder, until 0.9.2
+// with the kind of the git server before it. It keeps that name and its work. Who
+// asks for the repository again gets a new clone, and is told about the old one.
 func TestCloneInAFolderNamedAfterThePassword(t *testing.T) {
-	h := newGitHost(t, "ada", leak+"-secret")
-	_, _, state := bareServer(t)
-	address := h.withLogin(t, url.UserPassword("ada", leak+"-secret"), "/ada/demo.git")
-	old := filepath.Join(state, "workspaces", notInName.ReplaceAllString(address, "-"))
-	gitIn(t, state, "clone", "--quiet", "--depth=1", address, old)
-	writeFile(t, filepath.Join(old, "notes.txt"), "not committed yet")
-	writeFile(t, filepath.Join(state, "teams", "crew", "apply.json"), `{"template":"t","cwd":"`+old+`","members":[{"name":"a","cwd":"`+old+`"},{"name":"b","cwd":"`+old+`/sub"}]}`)
-	if err := runtime.SaveGitProviders(state, []*runtime.GitProvider{{ID: "gitea:" + address, Kind: "gitea", RepoURL: address, DisplayName: address}}); err != nil {
-		t.Fatal(err)
-	}
-	h.forget()
-	s := startedAgain(t, state)
+	for _, kind := range []string{"", "gitea:"} {
+		t.Run(kind, func(t *testing.T) {
+			h := newGitHost(t, "ada", leak+"-secret")
+			_, _, state := bareServer(t)
+			address := h.withLogin(t, url.UserPassword("ada", leak+"-secret"), "/ada/demo.git")
+			old := filepath.Join(state, "workspaces", notInName.ReplaceAllString(kind+address, "-"))
+			gitIn(t, state, "clone", "--quiet", "--depth=1", address, old)
+			writeFile(t, filepath.Join(old, "notes.txt"), "not committed yet")
+			// Agents make worktrees in their clone, and git stores the full paths.
+			tree := filepath.Join(old, ".claude", "worktrees", "x")
+			gitIn(t, old, "worktree", "add", "--quiet", "--detach", tree)
+			if err := runtime.SaveGitProviders(state, []*runtime.GitProvider{{ID: "gitea:" + address, Kind: "gitea", RepoURL: address, DisplayName: address}}); err != nil {
+				t.Fatal(err)
+			}
+			h.forget()
+			s := startedAgain(t, state)
 
-	dir, err := s.resolveProviderCwd("gitea:"+h.url+"/ada/demo.git", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "notes.txt")); err != nil || string(b) != "not committed yet" {
-		t.Errorf("the work is not in %s: %q, %v", dir, b, err)
-	}
-	if _, _, err := s.rt.Spawn(runtime.SpawnSpec{Name: "worker", AgentSlug: "sovereign-shell", Cwd: dir, AgentArgs: []string{"-c", "sleep 30"}}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.rt.Stop("worker") })
-	noPassword(t, s, h, state)
-	if saved := call(t, s, http.MethodGet, "/api/v1/teams/saved", "").Body.String(); strings.Count(saved, `"`+dir) != 3 {
-		t.Errorf("the saved team does not lead to %s: %s", dir, saved)
+			events := call(t, s, http.MethodGet, "/api/v1/events", "").Body.String()
+			if n := strings.Count(events, "password_in_folder_name"); n != 1 || !strings.Contains(events, h.url+"/ada/demo.git") || strings.Contains(events, "leakme") {
+				t.Errorf("%d events about the folder, want one with the address and without the password: %s", n, events)
+			}
+			dir, err := s.resolveProviderCwd(t.Context(), "gitea:"+h.url+"/ada/demo.git", "", "")
+			if err != nil || strings.Contains(dir, "leakme") {
+				t.Errorf("the new clone is %s, %v", dir, err)
+			}
+			if b, err := os.ReadFile(filepath.Join(old, "notes.txt")); err != nil || string(b) != "not committed yet" {
+				t.Errorf("the work in the old clone: %q, %v", b, err)
+			}
+			if got, want := gitIn(t, tree, "remote", "get-url", "origin"), h.url+"/ada/demo.git"; got != want {
+				t.Errorf("origin of the worktree is %s, want %s", got, want)
+			}
+			h.mu.Lock()
+			if len(h.listed) > 0 {
+				t.Errorf("in the process list: %q", h.listed)
+			}
+			h.mu.Unlock()
+		})
 	}
 }
 
@@ -430,7 +446,7 @@ func TestCloneInAFolderWithAPlainName(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := startedAgain(t, state)
-	if dir, err := s.resolveProviderCwd("p", "", address); err != nil || dir != old {
+	if dir, err := s.resolveProviderCwd(t.Context(), "p", "", address); err != nil || dir != old {
 		t.Errorf("%s, %v; want %s", dir, err, old)
 	}
 }
@@ -450,7 +466,7 @@ func TestOneCloneForAWholeTeam(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			dir, err := s.resolveProviderCwd("embedded", wizardCwd+"demo", "")
+			dir, err := s.resolveProviderCwd(t.Context(), "embedded", wizardCwd+"demo", "")
 			if err == nil {
 				_, err = os.Stat(filepath.Join(dir, "README.md"))
 			}

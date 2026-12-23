@@ -37,6 +37,19 @@ def round_(tag,names):
         time.sleep(.5)
     lat.sort()
     print(f'RESULT cpus {C} {tag}: quiet after {calm and round(calm)} s, {usage()-u0:.1f} s of CPU, healthz slowest {max(lat):.2f} s, middle {lat[len(lat)//2]*1000:.0f} ms, {miss} of {miss+len(lat)} later than 1 s, {worst} in a row',flush=True)
-round_('1 agent starts',['a1']); round_('3 more at once',['a2','a3','a4'])
+PS=r"""for p in /proc/[0-9]*; do [ -r $p/stat ] && echo "$(cut -d')' -f2- $p/stat | awk '{print $12+$13}') ${p#/proc/} $(tr '\\0' ' ' < $p/cmdline | cut -c1-110)"; done"""
+def procs():
+    r=subprocess.run(['docker','exec','size','sh','-c',PS.replace('\\\\','\\')],capture_output=True,text=True).stdout
+    return {l.split(' ',2)[1]:(int(l.split(' ',2)[0]),l.split(' ',2)[2]) for l in r.splitlines() if len(l.split(' ',2))==3 and l.split(' ',2)[0].isdigit()}
+def spy():
+    for at in (15,45,75,120):
+        while time.time()-T<at: time.sleep(.5)
+        a=procs(); time.sleep(5); b=procs()
+        top=sorted(((v[0]-a.get(k,(0,))[0],k,v[1]) for k,v in b.items()),reverse=True)[:6]
+        for d,k,c in top:
+            if d>5: print(f'RESULT spy {at} s: {d/5:.0f}% pid {k} {c}',flush=True)
+    print('RESULT spy files',repr(sh("docker exec size sh -c 'cd /var/chepherd/state; find sessions agents -type f | head -40; ls ~/.claude/projects 2>/dev/null'").stdout[-1500:]),flush=True)
+    print('RESULT spy log',repr(sh('docker logs --tail 40 size 2>&1').stdout[-3500:]),flush=True)
+round_('1 agent starts',['a1']); T=time.time(); spyer=threading.Thread(target=spy); spyer.start(); round_('3 more at once',['a2','a3','a4']); spyer.join()
 live=json.loads(urllib.request.urlopen(U+'/api/v1/sessions').read()); live=live if isinstance(live,list) else live.get('sessions',[])
 print('RESULT cpus',C,'agents that run:',sum(1 for a in live if a.get('live') is not False and not a.get('exited')),flush=True)

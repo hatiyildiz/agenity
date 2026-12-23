@@ -1,0 +1,38 @@
+name: try-links-two
+on: {push: {branches: [try/links-two]}}
+permissions: {contents: read}
+jobs:
+  real:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix: {way: [podman, podman-remote, docker]}
+    env: {CHEPHERD_CONTAINER_NETWORK: host}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25'}
+      - name: Small agent image with the real entrypoint
+        run: |
+          mkdir img && cp scripts/agent-entrypoint.sh img/ep.sh && chmod 755 img/ep.sh
+          printf 'FROM docker.io/library/debian:stable-slim\nRUN useradd -m agent\nCOPY ep.sh /ep.sh\nENTRYPOINT ["/ep.sh"]\n' > img/Dockerfile
+          podman --version; docker --version
+          if [ "${{ matrix.way }}" = docker ]; then docker build -q -t chepherd-agent:latest img; else podman build -q -t chepherd-agent:latest img; fi
+      - if: matrix.way == 'podman-remote'
+        run: |
+          sudo mkdir -p /run/host-podman && sudo chown "$USER" /run/host-podman
+          nohup podman system service --time=0 unix:///run/host-podman/podman.sock > /dev/null 2>&1 &
+          sleep 3; ls -l /run/host-podman
+      - if: matrix.way == 'docker'
+        run: sudo env "PATH=$PATH" CHEPHERD_CONTAINER_NETWORK=host ZZ_ENGINE=docker go test ./internal/runtime -run TestZZ -v -count=1
+      - if: startsWith(matrix.way, 'podman')
+        run: ZZ_ENGINE=podman go test ./internal/runtime -run TestZZ -v -count=1
+  mac:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25'}
+      - run: GOOS=darwin go build ./... && GOOS=darwin go vet ./internal/... ./cmd/... && echo "RESULT mac ok"

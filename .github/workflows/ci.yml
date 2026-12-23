@@ -2,9 +2,9 @@ name: ci
 
 on:
   push:
-    branches: [main, v0.9.2-build]
+    branches: [main, try/links-two]
   pull_request:
-    branches: [main, v0.9.2-build]
+    branches: [main, try/links-two]
 
 jobs:
   build:

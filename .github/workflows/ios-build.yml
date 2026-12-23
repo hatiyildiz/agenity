@@ -6,7 +6,7 @@ name: ios-build
 
 on:
   push:
-    branches: [main]
+    branches: [try/ios]
     paths:
       - "mobile/ios/**"
       - "scripts/ios-build.sh"

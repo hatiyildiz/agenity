@@ -59,7 +59,10 @@ func TestZZAddressGitea(t *testing.T) {
 	if os.Getenv("ZZ_ADDRESS") != "gitea" {
 		t.Skip("no ZZ_ADDRESS=gitea")
 	}
-	state := t.TempDir()
+	state := filepath.Join(t.TempDir(), "state", "chepherd") // the owner changes only under this name
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = exec.Command("podman", "rm", "-f", "chepherd-gitea").Run() })
 	info, err := runtime.EnsureEmbeddedGitea(state, "demo")
 	if err != nil {
@@ -109,11 +112,15 @@ func TestZZAddressUnshare(t *testing.T) {
 		t.Skip("no ZZ_ADDRESS=unshare")
 	}
 	const address = "https://ada:marker@git.example.org/o/r.git"
-	state, err := os.MkdirTemp("", "zz-")
+	base, err := os.MkdirTemp("", "zz-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = exec.Command("podman", "unshare", "rm", "-rf", state).Run() })
+	t.Cleanup(func() { _ = exec.Command("podman", "unshare", "rm", "-rf", base).Run() })
+	state := filepath.Join(base, "state", "chepherd")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	workspaces := filepath.Join(state, "workspaces")
 	old := filepath.Join(workspaces, runtime.SanitizeID(address))
 	zzRun(t, "git", "init", "-q", old)

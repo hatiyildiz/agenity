@@ -59,10 +59,7 @@ func TestZZAddressGitea(t *testing.T) {
 	if os.Getenv("ZZ_ADDRESS") != "gitea" {
 		t.Skip("no ZZ_ADDRESS=gitea")
 	}
-	state := filepath.Join(t.TempDir(), "state", "chepherd") // the owner changes only under this name
-	if err := os.MkdirAll(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	state := t.TempDir()
 	t.Cleanup(func() { _ = exec.Command("podman", "rm", "-f", "chepherd-gitea").Run() })
 	info, err := runtime.EnsureEmbeddedGitea(state, "demo")
 	if err != nil {
@@ -112,15 +109,11 @@ func TestZZAddressUnshare(t *testing.T) {
 		t.Skip("no ZZ_ADDRESS=unshare")
 	}
 	const address = "https://ada:marker@git.example.org/o/r.git"
-	base, err := os.MkdirTemp("", "zz-")
+	state, err := os.MkdirTemp("", "zz-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = exec.Command("podman", "unshare", "rm", "-rf", base).Run() })
-	state := filepath.Join(base, "state", "chepherd")
-	if err := os.MkdirAll(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { _ = exec.Command("podman", "unshare", "rm", "-rf", state).Run() })
 	workspaces := filepath.Join(state, "workspaces")
 	old := filepath.Join(workspaces, runtime.SanitizeID(address))
 	zzRun(t, "git", "init", "-q", old)
@@ -135,25 +128,61 @@ func TestZZAddressUnshare(t *testing.T) {
 		return exec.Command("podman", "unshare", "test", "-s", filepath.Join(old, "work.txt")).Run() == nil
 	})
 	_ = rt.Stop("first")
+	// Until 0.9.5 such a clone was closed, and it belongs to the agents' user now.
+	zzRun(t, "podman", "unshare", "chmod", "700", old)
+	if _, _, err := rt.Spawn(runtime.SpawnSpec{Name: "first", AgentSlug: "sovereign-shell", Cwd: old, AgentArgs: []string{"-c", "echo again > restarted.txt; sleep 60"}}); err != nil {
+		t.Fatalf("RESULT the first agent does not start again: %v", err)
+	}
+	zzWait(t, "the first agent works in the closed clone again", func() bool {
+		return exec.Command("podman", "unshare", "test", "-s", filepath.Join(old, "restarted.txt")).Run() == nil
+	})
+	_ = rt.Stop("first")
 	_, err = os.ReadFile(filepath.Join(old, ".git", "config"))
 	t.Logf("RESULT the daemon reads the clone now: %v", err)
 	zzRun(t, "podman", "unshare", "git", "config", "--file", filepath.Join(old, ".git", "config"), "remote.origin.url", address)
 
 	runtime.CleanStateCommand = []string{os.Getenv("ZZ_AGENITY"), "clean-state"}
 	rt, _ = zzStart(t, state)
-	dir := runtime.WorkspaceDir(state, runtime.WithoutUser(address))
+	dir := old // it keeps its name
+	told := 0
+	for _, e := range rt.Events(0) {
+		if e.Kind == "password_in_folder_name" && strings.Contains(e.Body, "https://git.example.org/o/r.git") && !strings.Contains(e.Body, "marker") {
+			told++
+		}
+	}
+	t.Logf("RESULT events about the folder, without the password: %d", told)
+	if told != 1 {
+		t.Error("RESULT want one event about the folder")
+	}
+	ps, err := runtime.LoadGitProviders(state)
+	if err != nil || len(ps) != 1 || ps[0].User != "ada" || ps[0].Token != "marker" {
+		t.Errorf("RESULT the password from the clone is not in the list of git servers (%d entries, %v)", len(ps), err)
+	}
 	c := zzRun(t, "podman", "unshare", "cat", filepath.Join(dir, ".git", "config"))
 	w := zzRun(t, "podman", "unshare", "cat", filepath.Join(dir, "work.txt"))
 	t.Logf("RESULT password in .git/config: %v, work kept: %v", strings.Contains(c, "marker"), w == "work\n")
 	if strings.Contains(c, "marker") || w != "work\n" {
 		t.Errorf("RESULT not clean: %s %s", c, w)
 	}
-	if _, _, err := rt.Spawn(runtime.SpawnSpec{Name: "second", AgentSlug: "sovereign-shell", Cwd: dir, AgentArgs: []string{"-c", "cat work.txt > again.txt; git config user.name x; sleep 60"}}); err != nil {
+	if _, _, err := rt.Spawn(runtime.SpawnSpec{Name: "second", AgentSlug: "sovereign-shell", Cwd: dir, AgentArgs: []string{"-c", "cat work.txt > again.txt; git config user.name x; printf 'protocol=https\nhost=git.example.org\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill > login.txt; sleep 60"}}); err != nil {
 		t.Fatal(err)
 	}
-	zzWait(t, "the next agent works in the moved folder and can write its settings", func() bool {
+	zzWait(t, "the next agent works in the folder and can write its settings", func() bool {
 		out, _ := exec.Command("podman", "unshare", "cat", filepath.Join(dir, ".git", "config"), filepath.Join(dir, "again.txt")).Output()
 		return strings.Contains(string(out), "name = x") && strings.Contains(string(out), "work\n")
+	})
+	zzWait(t, "git in the container knows the name and the password", func() bool {
+		out, _ := exec.Command("podman", "unshare", "cat", filepath.Join(dir, "login.txt")).Output()
+		return strings.Contains(string(out), "username=ada\npassword=marker\n")
+	})
+	zzWait(t, "the daemon still shows its branch and its address", func() bool {
+		for _, info := range rt.List() {
+			if info.Name == "second" {
+				t.Logf("RESULT branch %q, address %q", info.Branch, info.RepoURL)
+				return info.Branch != "" && info.RepoURL == "https://git.example.org/o/r"
+			}
+		}
+		return false
 	})
 	_ = rt.Stop("second")
 }

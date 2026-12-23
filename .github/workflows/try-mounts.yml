@@ -1,0 +1,11 @@
+name: try-mounts
+on: {push: {branches: [try/mounts]}}
+permissions: {contents: read}
+jobs:
+  mounts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy: {fail-fast: false, matrix: {engine: [podman, docker]}}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash .github/try/mounts.sh ${{ matrix.engine }}

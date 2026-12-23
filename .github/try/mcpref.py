@@ -28,5 +28,10 @@ json.dump({'hasCompletedOnboarding': True, 'bypassPermissionsModeAccepted': True
 e = {**os.environ, 'HOME': ROOT, 'ANTHROPIC_API_KEY': KEY, 'ANTHROPIC_BASE_URL': 'http://127.0.0.1:9992', 'DISABLE_AUTOUPDATER': '1', **{n: 'value-of-' + n for n in names}}
 r = subprocess.run(['claude', '-p', 'hello', '--mcp-config', ROOT + '/m.json', '--dangerously-skip-permissions'], cwd=ROOT + '/w', env=e, capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
 print(f'RESULT {sys.argv[1]:8} mcpref exit {r.returncode}, answer {r.stdout.strip()[:80]!r} {r.stderr.strip()[:300]}')
-for n in names: print(f'RESULT {sys.argv[1]:8} mcpref header ${{{n}}}: {seen.get(n)!r}')
+def verdict(n):
+    v = seen.get(n)
+    if v is None: return 'no call or no header'
+    v = v.replace('Bearer', '').strip()
+    return 'resolved' if v == 'value-of-' + n else 'sent as written' if n in v and '$' in v else 'empty' if not v else 'something else, %d characters' % len(v)
+for n in names: print(f'RESULT {sys.argv[1]:8} mcpref name {n} in a header: {verdict(n)}')
 print(f'RESULT {sys.argv[1]:8} mcpref stdio env: {open(ROOT + "/stdio").read() if os.path.exists(ROOT + "/stdio") else "not started"}')

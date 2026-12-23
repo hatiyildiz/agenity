@@ -49,7 +49,7 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 - On a phone the panes stand one above the other. The second one was cut off at the right edge.
 - In a repository that Agenity made or cloned, `.mcp.json` and `graphify-out/` showed up as new files, so an agent could commit them. Git now leaves them out there. In a folder of your own nothing changes: add them to its `.gitignore` if you want the same.
 - With podman and Agenity directly on the machine, only the first agent started in a repository cloned from GitHub or another git server. A second one, or the first one again, ended with `fork/exec …/podman: permission denied`. They start now, and the dashboard goes on showing the branch and the link of the repository.
-- An agent can fetch from and push to a repository that was cloned with a stored token. It had the token only as `GITHUB_TOKEN` and the like, which git does not read. In such a clone git now uses the account that is stored for the git server, not one of your machine.
+- An agent can fetch from and push to a repository that was cloned with a stored token. It had the token only as `GITHUB_TOKEN` and the like, which git does not read. In such a clone git now uses the account that is stored for the git server, not one of your machine. Only agents get it: in your own terminal git finds no login there.
 - With podman, agents could write in a cloned repository only when the state folder ended in `/state/chepherd`, so not with the one that Agenity takes by itself (`~/.local/state/chepherd-v05`). Every `--state-dir` works now.
 
 ### Security
@@ -83,7 +83,7 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 
   What to do:
   1. Replace each password and token that you typed in an address, at the git server. Then remove the old one in the settings, under "Accounts & Providers", and connect the git server again with the new one.
-  2. Push the work in the folders that the log names, then delete them.
+  2. For each folder that the log names: start an agent in it and let it push what is not pushed. Then delete the folder, with podman by `podman unshare rm -r <folder>`.
   3. Delete the old logs of the daemon, and copies of them.
 
   The password of the built-in Gitea stays the same; Agenity cannot replace it yet.

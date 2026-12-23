@@ -97,6 +97,11 @@ func chooseLogin(logins []gitLogin, address, config string) (best gitLogin, foun
 	return best, found
 }
 
+// mostPasswords is how many a clone may bring into the list of git servers, and how
+// many accounts of one server an address can add to. Each one writes the whole list
+// again, and an agent can write as many addresses into its clone as it likes.
+const mostPasswords = 20
+
 // keepGitLogin stores the name and the password that stood in an address, and
 // returns their login. A git server that has no password gets it. One that has
 // another password keeps that, and this one gets an entry of its own.
@@ -115,16 +120,21 @@ func keepGitLogin(stateDir, address, user, password string) (gitLogin, error) {
 		return gitLogin{}, err
 	}
 	var p *GitProvider
+	accounts := 0
 	for _, q := range providers {
 		if GitServer(q.RepoURL) != server {
 			continue
 		}
+		accounts++
 		if q.Token == password && (user == "" || q.User == user) {
 			return q.login(), nil
 		}
 		if q.Token == password && q.User == "" || q.Token == "" && p == nil {
 			p = q
 		}
+	}
+	if p == nil && accounts >= mostPasswords {
+		return gitLogin{}, fmt.Errorf("the list has %d accounts for %s; remove those that you do not know", accounts, server)
 	}
 	if p == nil {
 		kind := GitProviderGitea
@@ -144,10 +154,10 @@ func keepGitLogin(stateDir, address, user, password string) (gitLogin, error) {
 	return p.login(), SaveGitProviders(stateDir, providers)
 }
 
-// CloneRepository clones a repository into dir, unless one is there. A password
-// that a person typed in its address is stored when it has worked, and the agents
-// that start in the clone get it.
-func (r *Runtime) CloneRepository(dir, address, user, password string) error {
+// CloneRepository clones a repository into dir, unless one is there. With `keep`
+// the password is stored when it has worked, and the agents that start in the clone
+// get it. Without, it is only for the clone: the token of another git server.
+func (r *Runtime) CloneRepository(dir, address, user, password string, keep bool) error {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); os.IsNotExist(err) {
 		_ = os.MkdirAll(dir, 0o755) // the folder above is closed, see CleanState
 		args, env := []string{"clone", "--depth=1", address, dir}, os.Environ()
@@ -165,7 +175,7 @@ func (r *Runtime) CloneRepository(dir, address, user, password string) error {
 			return fmt.Errorf("git clone failed: %w\n%s", err, out)
 		}
 	}
-	if password == "" {
+	if password == "" || !keep {
 		return nil
 	}
 	r.workspaceMu.Lock()
@@ -219,6 +229,14 @@ func prepareClone(stateDir, dir string, given ...gitLogin) (used []gitLogin, err
 	}
 	config := before
 	lines, addresses := urlsIn(before)
+	passwords := 0
+	for _, address := range addresses {
+		if clean, _, password := CutUserPart(address); password != "" {
+			if passwords++; passwords > mostPasswords {
+				return nil, fmt.Errorf("the settings of a clone of %s hold more than %d passwords, so none is stored and they stay there", clean, mostPasswords)
+			}
+		}
+	}
 	for i, address := range addresses {
 		clean, user, password := CutUserPart(address)
 		if password != "" {
@@ -230,7 +248,9 @@ func prepareClone(stateDir, dir string, given ...gitLogin) (used []gitLogin, err
 		} else if user != "" {
 			continue // https://name@host: only a name, and git needs it
 		}
-		config = strings.ReplaceAll(config, lines[i], WithoutUser(lines[i]))
+		if line := WithoutUser(lines[i]); line != lines[i] {
+			config = strings.ReplaceAll(config, lines[i], line)
+		}
 	}
 	stored := gitLogins(stateDir)
 	for _, address := range addresses {

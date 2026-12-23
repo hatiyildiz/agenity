@@ -111,7 +111,10 @@ func (r *Runtime) cleanOldState() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runtime: a password in the address of an old clone may still be in %s: %v\n", r.stateDir, err)
 	}
-	workspaces := filepath.Join(r.stateDir, "workspaces")
+	workspaces, how := filepath.Join(r.stateDir, "workspaces"), ""
+	if r.containerRuntime.Name() == "podman" {
+		how = " with `podman unshare rm -r <folder>`, because it belongs to the agents' user"
+	}
 	clones, _ := os.ReadDir(workspaces)
 	for _, e := range clones {
 		address, end := namedAfterPassword(filepath.Join(workspaces, e.Name()))
@@ -121,7 +124,8 @@ func (r *Runtime) cleanOldState() {
 		body := fmt.Sprintf("The folder of a clone of %s has the password of its address in its name; an earlier version named it so. "+
 			"The password stood there in clear, in the dashboard and in the log: replace it at the git server. "+
 			"An agent that is started again goes on in this folder. A new clone of the repository gets another one, so what is not pushed is only in the old one. "+
-			"When its work is pushed, delete it: it is in %s, and its name ends in %s.", address, workspaces, end)
+			"Start an agent in it and let it push, for git in your own terminal gets no password there. Then delete it%s: it is in %s, and its name ends in %s.",
+			address, how, toHostPath(workspaces), end)
 		fmt.Fprintln(os.Stderr, "runtime: "+body)
 		r.RecordEvent(Event{Kind: "password_in_folder_name", Actor: "runtime", Body: body})
 	}

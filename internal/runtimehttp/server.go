@@ -1220,6 +1220,7 @@ func (s *Server) resolveProviderCwd(ctx context.Context, providerID, fallbackCwd
 			effectiveCloneURL = p.RepoURL
 		}
 		address, user, password := runtime.CutUserPart(effectiveCloneURL)
+		keep := password != ""
 		// Derive workspace dir from the effective URL so each repo gets
 		// its own directory (provider ID is non-unique across repos from
 		// the same provider token).
@@ -1232,12 +1233,15 @@ func (s *Server) resolveProviderCwd(ctx context.Context, providerID, fallbackCwd
 				dir = old
 			}
 			// The stored token goes over plain http only to the server that it was
-			// registered for.
-			if server := runtime.GitServer(address); strings.HasPrefix(server, "https:") || server != "" && server == runtime.GitServer(p.RepoURL) {
+			// registered for. One at another address (a Gitea can have two) may ask
+			// for it for this clone, and no agent gets it there.
+			server := runtime.GitServer(address)
+			keep = server != "" && server == runtime.GitServer(p.RepoURL)
+			if keep || strings.HasPrefix(server, "https:") {
 				user, password = cmp.Or(user, p.User), p.Token
 			}
 		}
-		return dir, s.gitClone(ctx, dir, address, user, password)
+		return dir, s.gitClone(ctx, dir, address, user, password, keep)
 	}
 	if fallbackCwd == "" {
 		fallbackCwd, _ = os.UserHomeDir()
@@ -1266,7 +1270,7 @@ func (s *Server) resolveEmbeddedCwd(ctx context.Context, repoName, fallbackCwd s
 		return fallbackCwd, fmt.Errorf("embedded gitea: %w", err)
 	}
 	dir := sandboxDir(s.rt.StateDir(), repoName)
-	return dir, s.gitClone(ctx, dir, info.CloneURLForRepo(repoName), info.AdminUser, info.AdminPass)
+	return dir, s.gitClone(ctx, dir, info.CloneURLForRepo(repoName), info.AdminUser, info.AdminPass, true)
 }
 
 // cloneRun is a clone in progress.
@@ -1278,13 +1282,13 @@ type cloneRun struct {
 // gitClone clones a repository into dir, unless one is there. The agents of a
 // team ask for it at the same moment: the first one clones, the others wait and
 // get its answer. A request that is cancelled does not wait; the clone goes on.
-func (s *Server) gitClone(ctx context.Context, dir, address, user, password string) error {
+func (s *Server) gitClone(ctx context.Context, dir, address, user, password string, keep bool) error {
 	run := &cloneRun{done: make(chan struct{})}
 	if first, waits := s.cloning.LoadOrStore(dir, run); waits {
 		run = first.(*cloneRun)
 	} else {
 		go func() {
-			run.err = s.rt.CloneRepository(dir, address, user, password)
+			run.err = s.rt.CloneRepository(dir, address, user, password, keep)
 			s.cloning.Delete(dir)
 			close(run.done)
 		}()

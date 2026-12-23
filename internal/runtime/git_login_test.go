@@ -317,3 +317,73 @@ func TestNameInAnAddressIsNoToken(t *testing.T) {
 		}
 	}
 }
+
+// While the list of git servers cannot be written, a password stays where it is.
+// Otherwise it would be lost.
+func TestPasswordStaysWhenItCannotBeStored(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	r, state := bareRuntime(t)
+	dir := oldClone(t, state, "clone", typedConfig)
+	if err := os.Chmod(state, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(state, 0o700) })
+	if err := CleanState(state); err == nil {
+		t.Error("the clean-up says nothing about the password that it could not store")
+	}
+	r.prepareWorkspace(dir)
+	if c := got(t, filepath.Join(dir, ".git", "config")); c != typedConfig {
+		t.Errorf("the settings are now %q", c)
+	}
+	if err := os.Chmod(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CleanState(state); err != nil {
+		t.Error(err)
+	}
+	if env := r.prepareWorkspace(dir); len(env) != 1 || !strings.HasSuffix(env[0], "=ada:leakme") {
+		t.Errorf("the agent gets %q", env)
+	}
+}
+
+// An agent can write as many addresses into its clone as it likes. They keep
+// nobody waiting, and the person's list stays one that a person can read.
+func TestManyPasswordsInOneClone(t *testing.T) {
+	r, state := bareRuntime(t)
+	flood := func(n int, address string) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "[remote \"r%d\"]\n\turl = "+address+"\n", i, i, i)
+		}
+		return b.String()
+	}
+	begin := time.Now()
+	for name, config := range map[string]string{
+		"servers":     flood(17000, "https://u:leakme%d@h%d.x/r"),
+		"no-password": flood(25000, "https://h%d.x/r%d"),
+	} {
+		dir := oldClone(t, state, name, config)
+		_ = CleanState(state)
+		r.prepareWorkspace(dir)
+		if c := got(t, filepath.Join(dir, ".git", "config")); c != config {
+			t.Errorf("%s: the settings were changed", name)
+		}
+	}
+	if took := time.Since(begin); took > 20*time.Second {
+		t.Errorf("it took %v", took)
+	}
+	for i := range 5 { // one server, a few at a time
+		config := strings.ReplaceAll(flood(mostPasswords, "https://u:leakme%d@one.example.org/r%d"), "leakme", fmt.Sprintf("leakme-%d-", i))
+		_ = CleanState(state)
+		r.prepareWorkspace(oldClone(t, state, "accounts", config))
+	}
+	providers, err := LoadGitProviders(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(providers); n != mostPasswords {
+		t.Errorf("%d entries in the list of git servers, want %d", n, mostPasswords)
+	}
+}

@@ -80,7 +80,13 @@ with sync_playwright() as p:
     step('step 5 without an account', lambda: ('next enabled; ' if nxt().is_enabled() else 'next disabled; ') + ' '.join(dlg.locator('.body').inner_text().split())[:500])
     step('press connect a claude account', lambda: (dlg.get_by_text('Connect Claude account').first.click(), page.wait_for_timeout(2500), ' '.join(dlg.locator('.body').inner_text().split())[:600])[-1])
     cred = {'claudeAiOauth': {'accessToken': 'made-up', 'refreshToken': 'made-up', 'expiresAt': 4102444800000, 'scopes': ['user:inference'], 'subscriptionType': 'max'}}
-    step('an account appears in the vault', lambda: str(api('POST', '/api/v1/vault', {'provider': 'claude-oauth', 'label': 'made-up', 'env_var': '', 'value': json.dumps(cred)}))[:200])
+    def signed_in():
+        # as "Connect Claude account" leaves it without containers: one sign-in in the home that all agents share
+        open('/tmp/cred.json', 'w').write(json.dumps(cred))
+        r = sh("docker exec walk sh -c 'mkdir -p ~/.claude; echo $HOME'; docker cp /tmp/cred.json walk:/tmp/cred.json; "
+               "docker exec walk sh -c 'cp /tmp/cred.json ~/.claude/.credentials.json && ls -la ~/.claude'")
+        return ' '.join((r.stdout + r.stderr).split())[:300] + '; accounts: ' + str(api('GET', '/api/v1/claude-tokens'))[:200]
+    step('a person has signed in to Claude', signed_in)
 
     def again():
         page.goto(B + '/app/'); page.wait_for_timeout(1500)
@@ -160,18 +166,22 @@ with sync_playwright() as p:
         return f'stopped {gone}; {alive()}; {page.locator(".xterm").count()} terminals; left {names()}'
     step('an agent ends while its pane is open', stop_open_pane)
     step('type into the terminal', typing)
+    def asking():
+        t = [' '.join(x.split()) for x in page.locator('.xterm-rows').all_inner_texts()]
+        return f'{sum("oauth/authorize" in x.replace(" ", "") or "Select login" in x for x in t)} of {len(t)} terminals; the first shows: {t[0][-300:] if t else "nothing"}'
+    step('terminals that ask to sign in', asking)
     step('reload keeps the terminal', lambda: (page.reload(), page.wait_for_timeout(5000), f'{page.locator(".xterm").count()} terminals')[-1])
-    step('light theme', lambda: page.get_by_role('button', name='Toggle theme').click())
+    step('dark theme', lambda: page.get_by_role('button', name='Toggle theme').click())
 
     def light_wizard():
         page.keyboard.press('Escape'); page.locator('button[title="Spawn agents"]').first.click(); page.wait_for_timeout(900)
-        dlg.locator('.template-grid .card').first.click(); page.screenshot(path='shots/light-1.png')
+        dlg.locator('.template-grid .card').first.click(); page.screenshot(path='shots/dark-1.png')
         nxt().click(); page.wait_for_timeout(600); dlg.locator('.repo-providers-grid button').first.click(); page.wait_for_timeout(900)
-        dlg.locator('#new-sb').fill('light'); page.wait_for_timeout(400); page.screenshot(path='shots/light-2.png')
-        for i, w in enumerate((500, 500, 1200)): nxt().click(); page.wait_for_timeout(w); page.screenshot(path=f'shots/light-{i + 3}.png')
-        accounts(); nxt().click(); page.wait_for_timeout(900); page.screenshot(path='shots/light-6.png')
+        dlg.locator('#new-sb').fill('light'); page.wait_for_timeout(400); page.screenshot(path='shots/dark-2.png')
+        for i, w in enumerate((500, 500, 1200)): nxt().click(); page.wait_for_timeout(w); page.screenshot(path=f'shots/dark-{i + 3}.png')
+        accounts(); nxt().click(); page.wait_for_timeout(900); page.screenshot(path='shots/dark-6.png')
         page.keyboard.press('Escape'); return alive()
-    step('the wizard in the light theme', light_wizard)
+    step('the wizard in the dark theme', light_wizard)
 
     def small():
         page.set_viewport_size({'width': 390, 'height': 844}); page.wait_for_timeout(1500)

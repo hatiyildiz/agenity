@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# chepherd one-command install
+# Agenity one-command install. The command it installs is `chepherd`.
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/chepherd/chepherd/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/agenity-org/agenity/main/install.sh | bash
 #   -- or --
 #   ./install.sh [--port PORT] [--cwd DIR] [--no-start]
 #
@@ -80,6 +80,7 @@ info "Build ok"
 mkdir -p "$INSTALL_DIR"
 mv "/tmp/chepherd-install-$$" "$INSTALL_DIR/$BIN_NAME"
 chmod +x "$INSTALL_DIR/$BIN_NAME"
+ln -sf "$BIN_NAME" "$INSTALL_DIR/agenity"
 info "Installed → $INSTALL_DIR/$BIN_NAME"
 
 # --- PATH hint ---

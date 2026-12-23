@@ -9,7 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: wizard-repair, ref: b001194b815e436c855c81859a69b2f069e4809e, claude: 2.1.185}
+          - {name: wizard-repair, ref: d9792eccb42953f632afb0edb583067b7f35b8a6, claude: 2.1.185}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4

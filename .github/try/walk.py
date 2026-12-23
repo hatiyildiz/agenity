@@ -125,9 +125,53 @@ with sync_playwright() as p:
         page.screenshot(path='shots/typed.png'); page.keyboard.press('Enter'); page.wait_for_timeout(5000)
         s = t.locator('.xterm-rows').inner_text() if t.locator('.xterm-rows').count() else '(drawn on a canvas)'
         return ' '.join(s.split())[-500:]
+    names = lambda: [x['name'] for x in api('GET', '/api/v1/sessions')['sessions'] or [] if not x.get('exited')]
+    alive = lambda: page.evaluate('() => new Promise(r => setTimeout(() => r("the page answers"), 50))')
+
+    def accounts():
+        s = dlg.locator('select')
+        for i in range(s.count()):
+            o = [x for x in s.nth(i).locator('option').all() if x.get_attribute('value') and not x.is_disabled()]
+            if o: s.nth(i).select_option(o[0].get_attribute('value'))
+        page.wait_for_timeout(400)
+
+    def changed_mind():
+        before = names()
+        page.locator('button[title="Spawn agents"]').first.click(); page.wait_for_timeout(900)
+        dlg.locator('.template-grid .card').nth(2).click(); nxt().click(); page.wait_for_timeout(600)
+        dlg.locator('button.back').click(); page.wait_for_timeout(600)
+        dlg.locator('.template-grid .card').first.click(); page.wait_for_timeout(300)
+        chosen = ' '.join(dlg.locator('.template-grid .card').first.inner_text().split())[:60]
+        nxt().click(); page.wait_for_timeout(600)
+        dlg.locator('.repo-providers-grid button').first.click(); page.wait_for_timeout(900)
+        dlg.locator('#new-sb').fill('changed'); page.wait_for_timeout(400)
+        for w in (500, 500, 1200): nxt().click(); page.wait_for_timeout(w)
+        accounts(); nxt().click(); page.wait_for_timeout(900)
+        last = ' '.join(dlg.locator('.body').inner_text().split())[:250]
+        nxt().click(); page.wait_for_timeout(15000)
+        return f'chose {chosen}; new agents: {sorted(set(names()) - set(before))}; last step said: {last}'
+    step('three agents, then back to one', changed_mind)
+
+    def stop_open_pane():
+        page.goto(B + '/app/'); page.wait_for_timeout(6000)
+        there = names(); gone = there[0]
+        urllib.request.urlopen(urllib.request.Request(B + '/api/v1/sessions/' + gone, method='DELETE'), timeout=20).read()
+        page.wait_for_timeout(5000)
+        return f'stopped {gone}; {alive()}; {page.locator(".xterm").count()} terminals; left {names()}'
+    step('an agent ends while its pane is open', stop_open_pane)
     step('type into the terminal', typing)
     step('reload keeps the terminal', lambda: (page.reload(), page.wait_for_timeout(5000), f'{page.locator(".xterm").count()} terminals')[-1])
     step('light theme', lambda: page.get_by_role('button', name='Toggle theme').click())
+
+    def light_wizard():
+        page.keyboard.press('Escape'); page.locator('button[title="Spawn agents"]').first.click(); page.wait_for_timeout(900)
+        dlg.locator('.template-grid .card').first.click(); page.screenshot(path='shots/light-1.png')
+        nxt().click(); page.wait_for_timeout(600); dlg.locator('.repo-providers-grid button').first.click(); page.wait_for_timeout(900)
+        dlg.locator('#new-sb').fill('light'); page.wait_for_timeout(400); page.screenshot(path='shots/light-2.png')
+        for i, w in enumerate((500, 500, 1200)): nxt().click(); page.wait_for_timeout(w); page.screenshot(path=f'shots/light-{i + 3}.png')
+        accounts(); nxt().click(); page.wait_for_timeout(900); page.screenshot(path='shots/light-6.png')
+        page.keyboard.press('Escape'); return alive()
+    step('the wizard in the light theme', light_wizard)
 
     def small():
         page.set_viewport_size({'width': 390, 'height': 844}); page.wait_for_timeout(1500)

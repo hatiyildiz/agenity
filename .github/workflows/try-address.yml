@@ -1,0 +1,25 @@
+name: try-address
+on: {push: {branches: [try/address]}}
+permissions: {contents: read}
+jobs:
+  real:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: {way: [unshare, gitea]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25'}
+      - name: Small agent image with git, the real entrypoint and the agents' user
+        run: |
+          mkdir img && cp scripts/agent-entrypoint.sh img/ep.sh && chmod 755 img/ep.sh
+          printf 'FROM docker.io/library/debian:stable-slim\nRUN apt-get update -qq && apt-get install -y -qq git ca-certificates > /dev/null && useradd -m agent\nCOPY ep.sh /ep.sh\nUSER agent\nENTRYPOINT ["/ep.sh"]\n' > img/Dockerfile
+          podman --version; git --version
+          if [ "${{ matrix.way }}" = gitea ]; then sudo podman build -q -t chepherd-agent:latest img; else podman build -q -t chepherd-agent:latest img; fi
+      - run: mkdir -p out && go build -o out/agenity .
+      - if: matrix.way == 'unshare'
+        run: CHEPHERD_CONTAINER_NETWORK=host ZZ_ADDRESS=unshare ZZ_AGENITY="$PWD/out/agenity" go test ./internal/runtime -run TestZZAddressUnshare -v -count=1
+      - if: matrix.way == 'gitea'
+        run: sudo -E env "PATH=$PATH" CHEPHERD_CONTAINER_NETWORK=bridge ZZ_ADDRESS=gitea go test ./internal/runtime -run TestZZAddressGitea -v -count=1

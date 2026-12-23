@@ -16,3 +16,4 @@ jobs:
         with: {repository: openova-io/openova, ref: 79bc562fb2ca8dc621b14650fca33dc32fa55102, path: openova}
       - run: docker build -q -f openova/products/agenity/Containerfile --build-arg AGENITY_REF=${{ matrix.ref }} --build-arg VERSION=0.9.16 --build-arg CLAUDE_CODE_VERSION=${{ matrix.claude }} -t img openova
       - run: python3 .github/try/probe.py ${{ matrix.name }}
+      - run: python3 .github/try/size.py

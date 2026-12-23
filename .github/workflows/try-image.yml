@@ -1,0 +1,19 @@
+name: try-openova-image
+on: {push: {branches: [try/openova-image]}}
+permissions: {contents: read}
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: today, ref: 5620ad668197f146dc529c4f18f932371249cb72}
+          - {name: new, ref: 58e8709b6aef86c8b1539f275ba81fa46e1a7769}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: {repository: openova-io/openova, ref: dfdbd6e00e964351aa60d0402ee3d7782bb9a2d8, path: openova}
+      - run: docker build -q -f openova/products/agenity/Containerfile --build-arg AGENITY_REF=${{ matrix.ref }} --build-arg VERSION=0.9.16 -t img openova
+      - run: python3 .github/try/probe.py ${{ matrix.name }}

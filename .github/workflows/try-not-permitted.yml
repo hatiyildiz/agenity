@@ -1,0 +1,29 @@
+name: try-not-permitted
+on: {push: {branches: [try/not-permitted]}}
+permissions: {contents: read}
+jobs:
+  many:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy: {fail-fast: false, matrix: {load: [0, 8, 24]}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25'}
+      - run: sudo apt-get install -yq strace > /dev/null; go test -race -c -o /tmp/rt ./internal/runtime
+      - name: Again and again
+        run: |
+          cd internal/runtime
+          for i in $(seq ${{ matrix.load }}); do (while :; do :; done) & done
+          one() { TMPDIR=$(mktemp -d) timeout 200 $2 /tmp/rt -test.run 'TestAStopDuringARestart|TestAFailedRestart|TestRestart' -test.count=1 > /tmp/out.$1 2>&1; echo "$1 $?" >> /tmp/done; }
+          end=$((SECONDS+330)); n=0
+          while [ $SECONDS -lt $end ]; do
+            for k in 1 2 3; do n=$((n+1)); one $n "" & p[$k]=$!; done
+            n=$((n+1)); one $n "strace -f -qq -o /tmp/trace.$n -e trace=setsid,ioctl,execve,clone,clone3,openat -e status=failed,successful" & p[4]=$!
+            wait ${p[1]} ${p[2]} ${p[3]} ${p[4]}
+          done
+          echo "RESULT load ${{ matrix.load }}: $n runs, not 0: $(grep -vc ' 0$' /tmp/done)"
+          grep -hE 'not permitted|^--- FAIL|_test.go' /tmp/out.* | sort | uniq -c | sort -rn | head -12 | cut -c1-260 | sed 's/^/RESULT /'
+          grep -h EPERM /tmp/trace.* 2>/dev/null | sed 's/^[0-9]* *//' | cut -c1-90 | sort | uniq -c | sort -rn | head | sed 's/^/RESULT trace /'
+          for t in $(grep -l 'EPERM' /tmp/trace.* 2>/dev/null | head -2); do l=$(grep -n EPERM $t | head -1 | cut -d: -f1); sed -n "$((l>25?l-25:1)),$((l+3))p" $t | cut -c1-170 | sed 's/^/RESULT /'; done
+          true

@@ -195,19 +195,9 @@
         selectedAgent = fb || '';
       }
       if (!selectedAgent && sessions.length) {
-        const w = sessions.find((x) => !x.exited && x.role !== 'shepherd') || sessions.find((x) => !x.exited);
-        if (w) {
-          selectedAgent = w.name;
-          // Only bind into an EXISTING terminal pane. Never split a new
-          // terminal as a side effect of a background refresh — a
-          // terminal-less workspace (seeded "Overview", or any operator-
-          // composed one) must stay exactly as the operator left it.
-          // SKIP when the active workspace has an AUTO-managed terminal region
-          // that the operator hasn't taken over (#4) — syncAutoTerminalRegions
-          // owns the bindings there; binding here would race it.
-          const autoManaged = activeWs && !activeWs.workManual && !!T.findAutoRegionSplit(activeWs.layout);
-          if (activeWs && firstTerminalLeafId(activeWs.layout) && !autoManaged) bindFocusedTerminal(w.name, false);
-        }
+        // Only the focus. The panes get their agents from fillEmptyPanes, and one
+        // that a person filled keeps its agent.
+        selectedAgent = T.paneAgents(sessions)[0] || sessions.find((x) => !x.exited)?.name || '';
       }
     } catch {}
   }
@@ -334,17 +324,6 @@
   // this the auto-selector swaps agents through the same 4 panes.
   const MAX_TERMINAL_PANES = 4;
 
-  // FULL live non-shepherd agent roster, oldest-first (stable ordering so a
-  // given pane stays bound to the same agent across refreshes). NOT capped —
-  // the cap is applied per-workspace via the visible-selection logic so the
-  // selector can reach every agent.
-  function liveWorkRoster() {
-    return sessions
-      .filter((s) => !s.exited && s.live !== false && s.role !== 'shepherd')
-      .sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '') || (a.name || '').localeCompare(b.name || ''))
-      .map((s) => s.name);
-  }
-
   // The ≤4 agent names that should currently occupy a workspace's auto-region
   // panes, derived from the full roster and the operator's per-workspace
   // visible selection (wsVisibleAgents). Pure: prunes selections whose agent
@@ -392,7 +371,7 @@
   // workspace the operator has taken manual control of.
   function syncAutoTerminalRegions() {
     if (!persistReady) return;
-    const roster = liveWorkRoster();                // full live roster (uncapped)
+    const roster = workRoster;                      // full live roster (uncapped)
     for (const w of workspaces) {
       if (w.workManual) continue;                   // operator owns this layout
       const region = T.findAutoRegionSplit(w.layout);
@@ -421,6 +400,18 @@
     }
   }
 
+  // Everywhere else a terminal pane that shows nobody gets the first agent there
+  // is, and keeps it.
+  function fillEmptyPanes() {
+    const [first] = workRoster;
+    if (!first || !activeWs) return;
+    let layout = activeWs.layout;
+    for (const l of T.leaves(layout)) {
+      if (l.widget === 'terminal' && !l.config?.agent) layout = T.setLeafConfig(layout, l.id, { agent: first });
+    }
+    if (layout !== activeWs.layout) setCurLayout(layout);
+  }
+
   // ---- AUTO-SELECTOR (roster > 4) ----------------------------------------
   // When the active workspace is an AUTO-managed terminal desktop (not taken
   // manual) AND the live roster exceeds MAX_TERMINAL_PANES, we render a compact
@@ -428,13 +419,10 @@
   // reachable through the ≤4 panes. The selector is purely a view over the
   // auto-region — it does NOT mark the workspace manual.
 
-  // Full live roster (reactive). Drives both the grid sync and the selector.
-  let workRoster = $derived(
-    sessions
-      .filter((s) => !s.exited && s.live !== false && s.role !== 'shepherd')
-      .sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '') || (a.name || '').localeCompare(b.name || ''))
-      .map((s) => s.name)
-  );
+  // Full live roster (reactive). Drives the grid sync, the empty panes and the
+  // selector. NOT capped: visibleAgentsFor caps it for each workspace, so the
+  // selector can reach every agent.
+  let workRoster = $derived(T.paneAgents(sessions));
   // True when the active desktop auto-manages terminals and we have overflow.
   let showAgentSelector = $derived(
     !!activeWs && !activeWs.workManual
@@ -1099,21 +1087,13 @@
   // Keep the Work view's terminal region in sync with the live roster (#4).
   // Reacts to the roster (count AND identities) and to new workspaces, so it
   // grows 1→2→3→4 panes as a team spins up and rebinds when agents change —
-  // until the operator takes manual control (workManual). Re-runs whenever the
-  // set of live non-shepherd agent names changes, not just the count.
-  let liveWorkKey = $derived(
-    sessions
-      .filter((s) => !s.exited && s.live !== false && s.role !== 'shepherd')
-      .map((s) => s.name)
-      .sort()
-      .join('')
-  );
+  // until the operator takes manual control (workManual). This is the only
+  // effect that gives a pane its agent: with a second one, each could undo what
+  // the other wrote, without end (#770).
   $effect(() => {
     if (!persistReady) return;
-    void liveWorkKey;          // re-run when the live-agent set changes
-    void workspaces.length;    // …and when a workspace is added/duplicated
-    void wsVisibleAgents;      // …and when the >4 visible-selection changes
     syncAutoTerminalRegions();
+    fillEmptyPanes();
   });
 
   // Poll mesh/tasks only while a pane of that type exists.

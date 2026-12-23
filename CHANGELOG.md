@@ -9,6 +9,9 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 - The agents' tools are called `agenity.<tool>`, and their server is `agenity` in every agent's settings. `chepherd.<tool>` still works. The folders keep their names for now.
 - The line that tells an agent about a message is `[agenity-knock …]`. `lean-coder` and `tool-coder` still get `[chepherd-knock …]`, so an agent image of 0.9.5 keeps working; see `docs/adr/0001`.
 - The program's own help and messages say Agenity and name the command `agenity`. `chepherd` still works.
+- **The daemon stops when it cannot check who calls.** This is so for `CHEPHERD_AUTH_MODE=oidc`, which was never built, also when `CHEPHERD_PROFILE=enterprise` chooses it; for an unknown word; and when the secret that signs the token cannot be read. It used to print a warning and leave the API and the agents' tool server open to everyone who could reach them. It also stops when the token itself cannot be read or saved. With a sign-in gate in front, set `CHEPHERD_AUTH_MODE=none`; without one, set `local`.
+- `CHEPHERD_AUTH_MODE=none` is a mode of its own: nothing is checked, for a daemon behind a sign-in gate. The start warns about it.
+- The tool server asks for the token from its first moment, and with `--listen ""` too. At each start it was open until the token was set, for up to 30 seconds with a hub that did not answer, and with `--listen ""` it stayed open.
 - The header of the dashboard shows the version of the program that runs, and `/healthz` tells it. It said 0.9.4 whatever the version was.
 
 ### Added
@@ -21,13 +24,29 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 - A program built without a version said 0.2.0-rc3. It now says the version Go recorded, or `dev`.
 - Hints named things that do not exist: `run --unmonitored`, `init --labels-only`, `shadow`. The help of `run` said that a supervising agent starts by default.
 - Agents were told to call `list_sessions`, `spawn_session` and `list_reviews`, and none of them existed. The first two now name the real tools.
-- Without a container program, "Built-in" as the place for the code could not launch: it needed podman for Gitea. It now makes a plain git repository in the state folder, without the network. With containers it is Gitea as before ([#770](https://github.com/agenity-org/agenity/issues/770)).
-- The steps for starting a team can be read in the light theme too. They had dark text on black.
-- Connecting a Claude account no longer leaves an agent `oauth-capture-…` behind. The helper for it is not an agent any more: it is in no list, takes no pane and gets nothing that you type. It ends when you close the steps or the page, and after ten minutes in which nobody asked for it.
-- Errors on the page when a terminal pane was opened or closed, and two connections of one pane after a change of the theme.
-- On a phone the panes stand one above the other. The second one was cut off at the right edge.
 - With docker, an agent got the daemon's `HOME` and `TERM`. It now gets `/home/agent` and `xterm-256color`, as with podman.
 - When several agents called tools at the same time, a call could go on under another agent's name: a message named the wrong sender, `get_task` refused the recipient, and an agent could stop a session with another agent's role. Each call now keeps the name of the agent that made it.
+- A `vault.key` that was missing or not 32 bytes long was replaced without a message, and all stored credentials were lost. No key file is overwritten any more. With credentials stored, the vault now stays closed, the start says why and what to do, and both files stay as they are. To return to old files later, move the present two away first: old files put back over them destroy what was stored since. With nothing stored, a key file of the wrong size gets a new name, which the start prints, and a new key is made.
+- A `vault.key` of another vault opened, and new credentials were stored with it beside the old ones. A key that opens none of the stored credentials now leaves the vault closed. When it opens some, the start names the others.
+- A crash while `vault.json` or `vault.key` was written could leave half a file. Each is now written beside its place and put there in one step. `vault.json` is still written in place where it cannot be replaced: when it is a mount of its own, or its folder refuses new files.
+- The start said that the sign-in token lasts 30 days. It does not expire, and the start now says how to replace it.
+- The help of `--mcp-listen` named the default `0.0.0.0:9090`. It is `127.0.0.1:9090`.
+- With containers, an agent keeps the Claude account that was picked for it, also over a restart. Before, the machine's own sign-in took its place when it lived longer, and the renewal in the background could move an agent to the newest account. A picked account gives way only when it is dead: deleted, expired with no way to renew it, or expired and the service that renews it says that its token is no longer valid (`invalid_grant`). One that cannot be read counts as deleted or expired: an entry the vault cannot decrypt, or the machine's own sign-in file while it is being written. The agent changes at its next start, not before; it then runs on the newest account that works or on the machine's sign-in, and the log names both ([#765](https://github.com/agenity-org/agenity/issues/765)).
+- A restart, a handoff and the replacement of a shepherd choose the account before they stop anybody. When the picked account has expired and the service that renews it says nothing about its token (no connection, an error of its own, the page of a proxy), or when the account is dead and no other one works, the call returns the error and the agents keep running as they were. A shepherd is tried again every five minutes. An account that is dead without the service ever saying so is refused at every start, also after a new sign-in, until you remove it under Settings, Accounts & Providers; the error says so.
+- Pressing Restart or Handoff again while the first one was still at work could hang the whole daemon or leave two agents with one name. The second one now returns at once with an error that says so, and so does a Stop while the new session is being started; a Stop before that still stops the agent for good.
+- The terminal dashboard logged `unpause` after a pause and `pause` after an unpause.
+- Without containers all agents share the machine's sign-in, as before; the log and the dashboard no longer say that the picked account is used.
+- A sign-in on the machine during a renewal is no longer overwritten, and the log says when a renewed sign-in could not be stored in the vault.
+- Without a container program, "Built-in" as the place for the code could not launch: it needed podman for Gitea. It now makes a plain git repository in the state folder, without the network. With containers it is Gitea as before, and that still needs podman ([#770](https://github.com/agenity-org/agenity/issues/770)).
+- The steps for starting a team can be read in the light theme too. They had dark text on black.
+- Connecting a Claude account no longer leaves an agent `oauth-capture-…` behind. The helper for it is not an agent any more: it is in no list, takes no pane, and nothing that you type in a terminal reaches it. It ends when you close the steps or the page, when Agenity stops, and after ten minutes in which nobody asked for it.
+- The steps for starting a team kept choices that no longer fitted. After a change from Trio to Solo three agents started. After a change from GitHub to Built-in the repo from GitHub was used, as long as the new name was not valid. An agent whose type or model was changed kept its old account. Now a change resets what depends on it, and what the steps show is what starts.
+- Gemini, Qwen and Copilot agents could not be launched without an account, although the step before says that they need none when you signed in on the host. When you leave the account out there, it stays out when you go back a step.
+- After a reload the pane with the focus showed the oldest agent, also when you had put another one there.
+- Saving a key broke off a sign-in to Claude that was open beside it.
+- A saved team started, or tried to, although its folder could not be made. Now none of its agents starts, and the answer says why.
+- Errors on the page when a terminal pane was opened or closed or when only a supervising agent ran, and two connections of one pane after a change of the theme.
+- On a phone the panes stand one above the other. The second one was cut off at the right edge.
 - In a repository that Agenity made or cloned, `.mcp.json` and `graphify-out/` showed up as new files, so an agent could commit them. Git now leaves them out there. In a folder of your own nothing changes: add them to its `.gitignore` if you want the same.
 - With podman and Agenity directly on the machine, only the first agent started in a repository cloned from GitHub or another git server. A second one, or the first one again, ended with `fork/exec …/podman: permission denied`. They start now, and the dashboard goes on showing the branch and the link of the repository.
 - An agent can fetch from and push to a repository that was cloned with a stored token. It had the token only as `GITHUB_TOKEN` and the like, which git does not read. In such a clone git now uses the account that is stored for the git server, not one of your machine.
@@ -49,6 +68,7 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
   3. Replace the daemon's own token: stop the daemon, delete `auth.printed` in its state folder, and start it again. The folder is `~/.local/state/chepherd` with `scripts/start.sh`, `~/.local/state/chepherd-v08` with `compose.yaml`, otherwise `~/.local/state/chepherd-v05` or your `--state-dir`. The old token stops working. **The daemon prints the new one, so the log of that start holds it:** delete that log too, or keep it as safe as the token. Then start the agents again and sign in to the dashboard with the new token.
 - A variable that you store for the agents, such as `PATH`, `DOCKER_HOST` or `HTTPS_PROXY`, reaches the agent and does not change how podman or docker itself runs. A few cannot be passed and are left out, and the log then names them: one that the container sets itself (`HOME`, `TERM`), one whose name ends in `*`, and a shell function (`BASH_FUNC_…`).
 - The password of the embedded Gitea was on the command line that makes its account. Gitea now makes the password up itself. An account that is there already keeps its password.
+- `chepherd-runner` wrote the arguments of its agent to its log. It now writes how many there are. If one of them was a key, delete the old logs of the runner and replace the key.
 - **A password in the address of a repository stood in clear, in every version since 0.9.0.** That is each name with a password, and each token, that you typed in an address (`https://name:password@host/…`, `https://token@host/…`), and with podman or docker the password of the built-in Gitea.
 
   | Where | Versions |
@@ -67,7 +87,6 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
   3. Delete the old logs of the daemon, and copies of them.
 
   The password of the built-in Gitea stays the same; Agenity cannot replace it yet.
-- `chepherd-runner` wrote the arguments of its agent to its log. It now writes how many there are. If one of them was a key, delete the old logs of the runner and replace the key.
 
 ## [0.9.5] — 2026-12-23
 

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"golang.org/x/crypto/hkdf"
@@ -39,6 +40,7 @@ type GitProvider struct {
 	RepoURL      string          `json:"repo_url"`      // e.g. https://github.com/org/repo
 	Token        string          `json:"-"`             // cleartext — NEVER persisted
 	TokenCipher  string          `json:"token_cipher,omitempty"` // base64(nonce|ciphertext)
+	User         string          `json:"user,omitempty"` // the name that a password was typed with; a token needs none
 	DisplayName  string          `json:"display_name"`  // user-facing label
 	RegisteredAt time.Time       `json:"registered_at"`
 }
@@ -74,6 +76,9 @@ func LoadGitProviders(stateDir string) ([]*GitProvider, error) {
 	var migrationNeeded bool
 	kept := providers[:0]
 	for _, p := range providers {
+		if p.CleanAddress() { // until 0.9.5 it was stored as it was typed
+			migrationNeeded = true
+		}
 		if p.TokenCipher == "" {
 			kept = append(kept, p)
 			continue
@@ -115,6 +120,14 @@ func LoadGitProviders(stateDir string) ([]*GitProvider, error) {
 		migrationNeeded = true // force re-save so dropped entry disappears from disk
 	}
 	providers = kept
+	if migrationNeeded {
+		// Without the password two can be the same server: the later one stays.
+		last := map[string]*GitProvider{}
+		for _, p := range providers {
+			last[p.ID] = p
+		}
+		providers = slices.DeleteFunc(providers, func(p *GitProvider) bool { return last[p.ID] != p })
+	}
 	// One-shot migration: re-encrypt under the stable key so the
 	// next load + every subsequent container bounce is robust. Also
 	// flushes any dropped unrecoverable entries to disk.

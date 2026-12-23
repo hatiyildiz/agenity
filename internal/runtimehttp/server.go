@@ -19,6 +19,7 @@ package runtimehttp
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
@@ -67,6 +68,7 @@ type Server struct {
 	// was in the shared home when the sign-in began.
 	tokenBefore sync.Map
 	signIns     signIns           // running sign-in helpers (sign_in_helper.go)
+	cloning     sync.Map          // folder → the lock of gitClone
 	Auth      auth.AuthProvider // optional: auth provider (nil = no token validation, dev only)
 	AuthToken string            // bearer token required on /api/v1/* (#139) — empty disables enforcement
 	Profile   *profile.Profile  // optional: deployment profile, surfaced via /healthz (#129)
@@ -741,6 +743,7 @@ func (s *Server) gitSetupHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	req.Remote = runtime.WithoutUser(req.Remote)
 	if req.Mode == "connect-remote" && req.Remote != "" {
 		cmd := execCommand("git", "remote", "add", "origin", req.Remote)
 		cmd.Dir = req.Cwd
@@ -769,7 +772,7 @@ func readGitRemoteAt(cwd string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	return runtime.WithoutUser(strings.TrimSpace(string(out)))
 }
 func execCommand(name string, args ...string) *exec.Cmd {
 	return exec.Command(name, args...)
@@ -829,6 +832,9 @@ func (s *Server) gitProvidersHandler(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "kind and repo_url are required"})
 			return
 		}
+		typed := runtime.GitProvider{RepoURL: req.RepoURL, Token: req.Token, DisplayName: req.DisplayName}
+		typed.CleanAddress()
+		req.RepoURL, req.Token, req.DisplayName = typed.RepoURL, typed.Token, typed.DisplayName
 
 		// Validate-before-save: call the provider's /user endpoint with
 		// the token. Bad tokens (401/403) get rejected here so the
@@ -860,6 +866,7 @@ func (s *Server) gitProvidersHandler(w http.ResponseWriter, r *http.Request) {
 			Kind:         req.Kind,
 			RepoURL:      req.RepoURL,
 			Token:        req.Token,
+			User:         typed.User,
 			DisplayName:  name,
 			RegisteredAt: time.Now().UTC(),
 		}
@@ -1088,6 +1095,7 @@ func profileNameOrAuto(n string) string {
 //
 // R1 / #132.
 func (s *Server) collectVCSTokenEnv(providerID string) []string {
+	providerID = runtime.WithoutUser(providerID) // it holds an address
 	env := map[string]string{}
 
 	// 2. Vault keys — set first so step 1 can overwrite if there's a conflict.
@@ -1134,6 +1142,7 @@ func (s *Server) collectVCSTokenEnv(providerID string) []string {
 // in the Stage 2 discovery tree (#651). It overrides the provider's generic
 // base RepoURL (e.g. "https://github.com") so git clone targets the right repo.
 func (s *Server) resolveProviderCwd(providerID, fallbackCwd, cloneURL string) (string, error) {
+	providerID = runtime.WithoutUser(providerID) // it holds an address
 	if providerID == "" {
 		if fallbackCwd == "" {
 			fallbackCwd, _ = os.UserHomeDir()
@@ -1200,11 +1209,6 @@ func (s *Server) resolveProviderCwd(providerID, fallbackCwd, cloneURL string) (s
 			return s.resolveEmbeddedCwd(p.DisplayName, fallbackCwd)
 		}
 		// External provider — clone if needed, return clone path.
-		// #138 fix: never embed the PAT in the clone URL (would persist
-		// in .git/config). Use GIT_ASKPASS via a short-lived helper
-		// script that prints the token, then git clones with the bare
-		// HTTPS URL → .git/config has NO credentials, only the URL.
-		//
 		// #651: use the caller-supplied cloneURL (specific repo selected
 		// by the operator in Stage 2 discovery tree) if non-empty;
 		// otherwise fall back to the provider's generic RepoURL (which is
@@ -1214,46 +1218,31 @@ func (s *Server) resolveProviderCwd(providerID, fallbackCwd, cloneURL string) (s
 		if effectiveCloneURL == "" {
 			effectiveCloneURL = p.RepoURL
 		}
+		address, user, password := runtime.CutUserPart(effectiveCloneURL)
 		// Derive workspace dir from the effective URL so each repo gets
 		// its own directory (provider ID is non-unique across repos from
 		// the same provider token).
-		dirKey := effectiveCloneURL
+		dirKey := address
 		if dirKey == "" {
 			dirKey = p.ID
 		}
-		dir := filepath.Join(s.rt.StateDir(), "workspaces", sanitizeID(dirKey))
-		if _, err := os.Stat(filepath.Join(dir, ".git")); os.IsNotExist(err) {
-			_ = os.MkdirAll(dir, 0o700)
-			cloneURL := effectiveCloneURL
-			env := os.Environ()
-			cleanupAsk := func() {}
-			if p.Token != "" && strings.HasPrefix(cloneURL, "https://") {
-				// Write helper script to a tempfile, env GIT_ASKPASS
-				// points at it. Git uses the script for HTTP auth + the
-				// token never lands on disk in .git/config.
-				askScript, cleanup, err := writeAskpassHelper(p.Token)
-				if err != nil {
-					return dir, fmt.Errorf("askpass setup: %w", err)
-				}
-				cleanupAsk = cleanup
-				env = append(env, "GIT_ASKPASS="+askScript, "GIT_TERMINAL_PROMPT=0")
-				// Use a username placeholder; provider treats the password
-				// (token) as the auth material.
-				cloneURL = strings.Replace(cloneURL, "https://", "https://oauth2@", 1)
+		dir := runtime.WorkspaceDir(s.rt.StateDir(), dirKey)
+		if password == "" {
+			// https://name@host (Bitbucket gives such addresses out): until 0.9.5
+			// the name was in the folder's name too. That clone is used again.
+			old := runtime.WorkspaceDir(s.rt.StateDir(), effectiveCloneURL)
+			if _, err := os.Stat(filepath.Join(old, ".git")); p.Token != "" && p.Token != user && !os.IsNotExist(err) {
+				dir = old
 			}
-			cmd := exec.Command("git", "clone", "--depth=1", cloneURL, dir)
-			cmd.Env = env
-			out, err := cmd.CombinedOutput()
-			cleanupAsk()
-			if err != nil {
-				return dir, fmt.Errorf("git clone failed: %w\n%s", err, out)
+			// The stored token goes over plain http only to the server that it was
+			// registered for. Without one it is https://TOKEN@host.
+			if p.Token != "" && (strings.HasPrefix(address, "https://") || sameServer(address, p.RepoURL)) {
+				user, password = p.User, p.Token
+			} else {
+				user, password = "", user
 			}
-			// Belt-and-braces: strip any URL credentials the clone might
-			// have written to .git/config (older git versions store the
-			// full URL even with askpass). Re-write origin to the bare URL.
-			_ = exec.Command("git", "-C", dir, "remote", "set-url", "origin", effectiveCloneURL).Run()
 		}
-		return dir, nil
+		return dir, s.gitClone(dir, 0o700, address, user, password)
 	}
 	if fallbackCwd == "" {
 		fallbackCwd, _ = os.UserHomeDir()
@@ -1282,14 +1271,42 @@ func (s *Server) resolveEmbeddedCwd(repoName, fallbackCwd string) (string, error
 		return fallbackCwd, fmt.Errorf("embedded gitea: %w", err)
 	}
 	dir := sandboxDir(s.rt.StateDir(), repoName)
-	if _, err := os.Stat(filepath.Join(dir, ".git")); os.IsNotExist(err) {
-		_ = os.MkdirAll(dir, 0o755)
-		cmd := exec.Command("git", "clone", "--depth=1", info.CloneURLForRepo(repoName), dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return dir, fmt.Errorf("embedded git clone: %w (%s)", err, strings.TrimSpace(string(out)))
-		}
+	return dir, s.gitClone(dir, 0o755, info.CloneURLForRepo(repoName), info.AdminUser, info.AdminPass)
+}
+
+// gitClone clones a repository into dir, unless one is there. The agents of a
+// team ask for it at the same moment: the first one clones, the others wait.
+//
+// #138 — user and password go to git through GIT_ASKPASS, a short-lived script
+// that prints them. They are never in the URL, so they are not on the command
+// line, which the whole machine can read, and not in .git/config.
+func (s *Server) gitClone(dir string, mode os.FileMode, address, user, password string) error {
+	lock, _ := s.cloning.LoadOrStore(dir, new(sync.Mutex))
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
+	if _, err := os.Stat(filepath.Join(dir, ".git")); !os.IsNotExist(err) {
+		return nil
 	}
-	return dir, nil
+	_ = os.MkdirAll(dir, mode)
+	args, env := []string{"clone", "--depth=1", address, dir}, os.Environ()
+	if password != "" {
+		// With a token the name is only a placeholder.
+		script, cleanup, err := writeAskpassHelper(cmp.Or(user, "oauth2"), password)
+		if err != nil {
+			return fmt.Errorf("askpass setup: %w", err)
+		}
+		defer cleanup()
+		env = append(env, "GIT_ASKPASS="+script, "GIT_TERMINAL_PROMPT=0")
+		// No helper of the machine: it could answer with another account, or
+		// store what the script says.
+		args = append([]string{"-c", "credential.helper="}, args...)
+	}
+	cmd := exec.Command("git", args...)
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git clone failed: %w\n%s", err, out)
+	}
+	return nil
 }
 
 // repoNameFromCwd extracts the repo name from a wizard-supplied cwd of the
@@ -1303,16 +1320,24 @@ func repoNameFromCwd(cwd string) string {
 	return filepath.Base(strings.TrimRight(cwd, "/"))
 }
 
-// writeAskpassHelper creates a chmod-0700 shell script that prints token,
-// returns its path + a cleanup func. Used as GIT_ASKPASS so the token
-// never lands in .git/config (#138).
-func writeAskpassHelper(token string) (string, func(), error) {
+// sameServer tells whether two addresses lead to one server in the same way.
+func sameServer(a, b string) bool {
+	x, errX := url.Parse(a)
+	y, errY := url.Parse(b)
+	return errX == nil && errY == nil && x.Host != "" && x.Scheme == y.Scheme && x.Host == y.Host
+}
+
+// writeAskpassHelper creates a chmod-0700 shell script that prints the user or
+// the password, as git asks; returns its path + a cleanup func. Used as
+// GIT_ASKPASS so neither lands in .git/config (#138).
+func writeAskpassHelper(user, password string) (string, func(), error) {
 	f, err := os.CreateTemp("", "chepherd-askpass-*.sh")
 	if err != nil {
 		return "", func() {}, err
 	}
-	// Use printf %s to avoid shell-injection regardless of token content.
-	if _, err := fmt.Fprintf(f, "#!/bin/sh\nprintf '%%s' %q\n", token); err != nil {
+	// In single quotes the shell reads nothing but the quote itself.
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	if _, err := fmt.Fprintf(f, "#!/bin/sh\ncase \"$1\" in\nUsername*) printf '%%s' %s ;;\n*) printf '%%s' %s ;;\nesac\n", quote(user), quote(password)); err != nil {
 		f.Close()
 		os.Remove(f.Name())
 		return "", func() {}, err
@@ -1326,18 +1351,6 @@ func writeAskpassHelper(token string) (string, func(), error) {
 		return "", func() {}, err
 	}
 	return f.Name(), func() { os.Remove(f.Name()) }, nil
-}
-
-func sanitizeID(id string) string {
-	var b strings.Builder
-	for _, c := range id {
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-			b.WriteRune(c)
-		} else {
-			b.WriteRune('-')
-		}
-	}
-	return b.String()
 }
 
 // listSessionsMerged combines live runtime sessions with persisted
@@ -3006,7 +3019,7 @@ func (s *Server) kanbanMove(w http.ResponseWriter, r *http.Request) {
 
 // githubAPIURL converts a github.com/org/repo URL to an api.github.com path.
 func githubAPIURL(repoURL, suffix string) (string, error) {
-	repoURL = strings.TrimRight(repoURL, "/")
+	repoURL = strings.TrimRight(runtime.WithoutUser(repoURL), "/")
 	repoURL = strings.TrimSuffix(repoURL, ".git")
 	for _, prefix := range []string{"https://github.com/", "http://github.com/", "git@github.com:"} {
 		if strings.HasPrefix(repoURL, prefix) {

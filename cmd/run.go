@@ -193,6 +193,9 @@ func runRunCmd(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("runtime: open persistence store %q: %w", persistDB, err)
 	}
 	defer func() { _ = store.Close() }()
+	if self, err := os.Executable(); err == nil {
+		runtime.CleanStateCommand = []string{self, cleanStateCmd.Name()}
+	}
 	rt, err := runtime.NewWithStore(stateDir, store)
 	if err != nil {
 		return fmt.Errorf("runtime: %w", err)

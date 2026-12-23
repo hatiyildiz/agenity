@@ -38,6 +38,8 @@ func TestZZReal(t *testing.T) {
 			env = append(env, k+"="+v)
 		}
 	}
+	env = append(env, " ZZ_BLANK=marker-blank", "ZZ_STAR*=marker-star", "BASH_FUNC_zz%%=() { echo marker-func; }")
+	want["ZZ_BLANK"] = "marker-blank"
 	args, clientEnv := rt.SpawnArgs("probe", t.TempDir(), t.TempDir(), t.TempDir(), []string{"/usr/bin/env", "-0"}, env)
 	if line := strings.Join(args, " "); strings.Contains(line, "marker") {
 		t.Errorf("a value is on the command line: %s", line)

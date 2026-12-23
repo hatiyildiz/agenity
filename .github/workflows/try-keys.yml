@@ -24,7 +24,9 @@ jobs:
           sudo mkdir -p /run/host-podman && sudo chown "$USER" /run/host-podman
           nohup podman system service --time=0 unix:///run/host-podman/podman.sock > /dev/null 2>&1 &
           sleep 3; ls -l /run/host-podman
-      - if: matrix.way != 'gitea'
-        run: ZZ_ENGINE=$(echo ${{ matrix.way }} | cut -d- -f1) go test ./internal/runtime -run TestZZReal -v -count=1
+      - if: matrix.way == 'docker'
+        run: sudo -E env "PATH=$PATH" ZZ_ENGINE=docker go test ./internal/runtime -run TestZZReal -v -count=1
+      - if: startsWith(matrix.way, 'podman')
+        run: ZZ_ENGINE=podman go test ./internal/runtime -run TestZZReal -v -count=1
       - if: matrix.way == 'gitea'
         run: sudo -E env "PATH=$PATH" CHEPHERD_CONTAINER_NETWORK=bridge ZZ_GITEA=1 go test ./internal/runtime -run TestZZGitea -v -count=1

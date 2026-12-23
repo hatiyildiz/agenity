@@ -2,21 +2,16 @@ name: try-openova-image
 on: {push: {branches: [try/openova-image]}}
 permissions: {contents: read}
 jobs:
-  image:
+  cpu:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {name: wizard-repair, ref: d9792eccb42953f632afb0edb583067b7f35b8a6, claude: 2.1.185}
+      matrix: {cpus: ["1", "0.5", "0.25"]}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with: {repository: openova-io/openova, ref: 79bc562fb2ca8dc621b14650fca33dc32fa55102, path: openova}
-      - run: docker build -q -f openova/products/agenity/Containerfile --build-arg AGENITY_REF=${{ matrix.ref }} --build-arg VERSION=0.9.16 --build-arg CLAUDE_CODE_VERSION=${{ matrix.claude }} -t img openova
-      - run: pip install -q playwright && playwright install --with-deps chromium > /dev/null
-      - run: python3 .github/try/walk.py
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: {name: "shots-${{ matrix.name }}", path: shots}
+      - run: docker build -q -f openova/products/agenity/Containerfile --build-arg AGENITY_REF=688837dd73f09cf0aca1c99121af6457701eb913 --build-arg VERSION=0.9.16 --build-arg CLAUDE_CODE_VERSION=2.1.185 -t img openova
+      - run: python3 .github/try/cpu.py
+        env: {CPUS: "${{ matrix.cpus }}"}

@@ -13,4 +13,4 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: 22}
       - run: npm install -g @anthropic-ai/claude-code@${{ matrix.claude }} > /dev/null && claude --version
-      - run: python3 .github/try/resume.py ${{ matrix.claude }}
+      - run: python3 .github/try/mcpref.py ${{ matrix.claude }}

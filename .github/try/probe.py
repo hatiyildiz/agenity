@@ -2,7 +2,7 @@
 import json,os,re,subprocess,sys,time,urllib.request
 name=sys.argv[1]
 def sh(c,**k): return subprocess.run(c,shell=True,capture_output=True,text=True,**k)
-def out(k,v): print(f'RESULT {name:6} {k}: {v}',flush=True)
+def out(k,v): print(f'RESULT {name:13} {k}: {v}',flush=True)
 sh('sudo rm -rf /tmp/vol; mkdir -p /tmp/vol; sudo chown 1000:1000 /tmp/vol')
 RUN=('docker run -d --name work --user 1000:1000 --add-host host.containers.internal:127.0.0.1 -p 8080:8080 -v /tmp/vol:/var/chepherd/state '
  '-e CHEPHERD_AUTH_MODE=none -e CHEPHERD_DEFAULT_MODEL=claude-opus-4-7 -e KUBERNETES_SERVICE_HOST= -e CHEPHERD_CLAUDE_CREDS_PATH=/tmp/lookup.json '
@@ -20,7 +20,8 @@ def api(m,p,b=None):
     r=urllib.request.Request('http://127.0.0.1:8080'+p,data=json.dumps(b).encode() if b else None,method=m,headers={'Content-Type':'application/json'})
     return json.load(urllib.request.urlopen(r,timeout=10))
 stub=r'''
-import http.server,json
+import http.server,json,sys,os
+PORT=int(sys.argv[1]); D=sys.argv[2]; os.makedirs(D,exist_ok=True)
 def sse(blocks,stop):
     ev=[('message_start',{'type':'message_start','message':{'id':'m','type':'message','role':'assistant','model':'claude-opus-4-7','content':[],'stop_reason':None,'stop_sequence':None,'usage':{'input_tokens':1,'output_tokens':1}}})]
     for n,b in enumerate(blocks):
@@ -36,16 +37,16 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(s):
         b=json.loads(s.rfile.read(int(s.headers.get('content-length',0))) or '{}')
         names=[t['name'] for t in b.get('tools',[])]; want=[n for n in names if 'chepherd' in n and n.endswith('_list')]
-        if names: open('/tmp/tools','w').write(json.dumps(names))
+        if names: open(D+'/tools','w').write(json.dumps(names))
         res=[c for m in b.get('messages',[]) if isinstance(m.get('content'),list) for c in m['content'] if c.get('type')=='tool_result']
-        if res: open('/tmp/results','w').write(json.dumps(res))
+        if res: open(D+'/results','w').write(json.dumps(res))
         if want and calls[0]<3 and len(res)==calls[0]:
             calls[0]+=1; out=sse([{'type':'tool_use','id':'toolu_%d'%calls[0],'name':want[0]}],'tool_use')
         else: out=sse([{'type':'text','text':'done'}],'end_turn')
         s.send_response(200); s.send_header('content-type','text/event-stream'); s.send_header('content-length',str(len(out))); s.end_headers(); s.wfile.write(out)
     def do_GET(s): s.send_response(200); s.send_header('content-length','2'); s.end_headers(); s.wfile.write(b'{}')
     def log_message(s,*a): pass
-http.server.ThreadingHTTPServer(('127.0.0.1',9999),H).serve_forever()'''
+http.server.ThreadingHTTPServer(('127.0.0.1',PORT),H).serve_forever()'''
 cfg='{}'
 def version():
     global cfg
@@ -66,19 +67,28 @@ def agent():
     time.sleep(6)
     out('sessions the dashboard lists',json.dumps(api('GET','/api/v1/sessions'))[:420])
     out('claude processes',sh("docker exec work sh -c 'ls /proc | grep -E ^[0-9]+$ | while read p; do tr \"\\0\" \" \" </proc/$p/cmdline 2>/dev/null; echo; done | grep -c \"[c]laude.*mcp-config\"'").stdout.strip())
+def verdict(mode,d):
+    t=sh('docker exec work cat %s/tools'%d).stdout; t=json.loads(t) if t else []
+    r=sh('docker exec work cat %s/results'%d).stdout; r=json.loads(r) if r else []
+    ok=sum((not x.get('is_error')) and 'w1' in json.dumps(x) for x in r)
+    out(mode,'%d runtime tools offered, %d of %d calls worked'%(sum('chepherd' in x for x in t),ok,len(r)))
+    for x in r:
+        if x.get('is_error') or 'w1' not in json.dumps(x): out(mode+' error',json.dumps(x.get('content'))[:200])
 def claude_code():
-    global cfg
-    # the real Claude Code of the image with the file the daemon wrote for its agent; a stub answers as the model and records the tools offered
-    open('/tmp/stub.py','w').write(stub); open('/tmp/m.json','w').write(cfg); sh('docker cp /tmp/stub.py work:/tmp/stub.py; docker cp /tmp/m.json work:/tmp/m.json; docker exec -d work python3 /tmp/stub.py'); time.sleep(1)
-    r=sh("docker exec -e ANTHROPIC_BASE_URL=http://127.0.0.1:9999 -e ANTHROPIC_API_KEY=stub -e ENABLE_TOOL_SEARCH=false -e HOME=/tmp -w /tmp work timeout 60 claude -p hello --mcp-config /tmp/m.json --output-format stream-json --verbose --dangerously-skip-permissions --debug-file /tmp/dbg")
-    init=next((json.loads(l) for l in r.stdout.splitlines() if '"subtype":"init"' in l),{})
-    out('Claude Code sees the servers as',{x['name']:x['status'] for x in init.get('mcp_servers',[])} or r.stderr[-300:])
-    t=sh('docker exec work cat /tmp/tools').stdout; t=json.loads(t) if t else []
-    out('runtime tools offered to the model',sum('chepherd' in x for x in t))
-    r=sh('docker exec work cat /tmp/results').stdout; r=json.loads(r) if r else []
-    for n,x in enumerate(r): out('call %d of a runtime tool'%(n+1),('FAILED: ' if x.get('is_error') else 'worked: ')+json.dumps(x.get('content'))[:170])
-    if not r: out('call of a runtime tool','no result came back')
-    print(sh("docker exec work sh -c 'grep -iE \"chepherd|openova\" /tmp/dbg | grep -iE \"drop|error|fail|connect|closed|invalid\" | cut -c1-260 | head -12'").stdout)
+    out('Claude Code',sh('docker exec work claude --version').stdout.strip())
+    key='stub-key-0123456789abcdefghij'
+    home={'hasCompletedOnboarding':True,'bypassPermissionsModeAccepted':True,'autoPermissionsNotificationCount':99,'theme':'dark','customApiKeyResponses':{'approved':[key[-20:]],'rejected':[]},'projects':{'/tmp/h':{'hasTrustDialogAccepted':True,'hasCompletedProjectOnboarding':True}}}
+    pty='import pty,os,sys,threading,time\nthreading.Thread(target=lambda:(time.sleep(45),os._exit(0)),daemon=True).start()\npty.spawn(sys.argv[1:])\n'
+    for f,c in (('stub.py',stub),('m.json',cfg),('c.json',json.dumps(home)),('p.py',pty)): open('/tmp/'+f,'w').write(c); sh('docker cp /tmp/%s work:/tmp/%s'%(f,f))
+    sh("docker exec work sh -c 'mkdir -p /tmp/h; cat /tmp/c.json > /tmp/h/.claude.json'")
+    for port,d in ((9991,'/tmp/a'),(9992,'/tmp/b')): sh('docker exec -d work python3 /tmp/stub.py %d %s'%(port,d))
+    time.sleep(1); e='-e ANTHROPIC_API_KEY=%s -e ENABLE_TOOL_SEARCH=false -e HOME=/tmp/h -e TERM=xterm-256color -w /tmp/h work '%key
+    sh('docker exec -e ANTHROPIC_BASE_URL=http://127.0.0.1:9991 '+e+'timeout 60 claude -p hello --mcp-config /tmp/m.json --dangerously-skip-permissions --debug-file /tmp/dbg1')
+    verdict('one-shot','/tmp/a')
+    r=sh('docker exec -e ANTHROPIC_BASE_URL=http://127.0.0.1:9992 '+e+'python3 /tmp/p.py claude hello --mcp-config /tmp/m.json --dangerously-skip-permissions --debug-file /tmp/dbg2')
+    verdict('long-running','/tmp/b')
+    if not sh('docker exec work cat /tmp/b/tools').stdout: print('SCREEN',re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]|\s+',' ',r.stdout)[-700:])
+    for n,m in ((1,'one-shot'),(2,'long-running')): out(m+' drops',sh("docker exec work grep -c 'connection dropped' /tmp/dbg%d"%n).stdout.strip())
 def restart():
     global cfg
     sh('docker rm -f work'); start()
@@ -86,5 +96,5 @@ def restart():
 start(); bad=0
 for f in (version,page,answers,agent,claude_code,restart):
     try: f()
-    except Exception as e: bad=1; print(f'RESULT {name:6} {f.__name__} could not be checked: {type(e).__name__}: {str(e)[:300]}',flush=True)
+    except Exception as e: bad=1; print(f'RESULT {name:13} {f.__name__} could not be checked: {type(e).__name__}: {str(e)[:300]}',flush=True)
 sys.exit(bad)

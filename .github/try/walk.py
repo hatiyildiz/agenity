@@ -29,7 +29,7 @@ def api(m, p, b=None):
 n = 0
 with sync_playwright() as p:
     page = p.chromium.launch().new_page(viewport={'width': 1440, 'height': 900})
-    page.set_default_timeout(6000)
+    page.set_default_timeout(3500)
     said, failed = [], []
     page.on('console', lambda m: said.append(m.text[:200]) if m.type == 'error' else None)
     page.on('pageerror', lambda e: said.append('PAGE ERROR ' + str(e)[:300]))
@@ -54,7 +54,7 @@ with sync_playwright() as p:
         if nxt().is_disabled(): return 'NEXT IS DISABLED; text: ' + ' '.join(dlg.locator('.body').inner_text().split())[:500]
         nxt().click()
 
-    step('open', lambda: (page.goto(B + '/app/'), page.wait_for_timeout(2500), page.title())[-1])
+    step('open', lambda: (page.goto(B + '/app/?token=sso'), page.wait_for_timeout(2500), page.title())[-1])
     step('text of the empty page', lambda: ' '.join(page.locator('body').inner_text().split())[:500])
     step('settings', lambda: (page.get_by_role('button', name='Account menu').click(), page.get_by_role('menuitem', name='Settings').click(), page.wait_for_timeout(900), ' '.join(page.locator('body').inner_text().split())[:700])[-1])
     step('close settings', lambda: page.goto(B + '/app/') and None)

@@ -78,16 +78,29 @@ def claude_code():
     out('Claude Code',sh('docker exec work claude --version').stdout.strip())
     key='stub-key-0123456789abcdefghij'
     home={'hasCompletedOnboarding':True,'bypassPermissionsModeAccepted':True,'autoPermissionsNotificationCount':99,'theme':'dark','customApiKeyResponses':{'approved':[key[-20:]],'rejected':[]},'projects':{'/tmp/h':{'hasTrustDialogAccepted':True,'hasCompletedProjectOnboarding':True}}}
-    pty='import pty,os,sys,threading,time\nthreading.Thread(target=lambda:(time.sleep(45),os._exit(0)),daemon=True).start()\npty.spawn(sys.argv[1:])\n'
+    pty=r"""import pty,os,sys,time,select,struct,fcntl,termios
+pid,fd=pty.fork()
+if pid==0: os.execvp(sys.argv[1],sys.argv[1:])
+fcntl.ioctl(fd,termios.TIOCSWINSZ,struct.pack('HHHH',50,160,0,0))
+t0=time.time(); steps=[(15,b'hello'),(16,b'\r'),(32,b'again'),(33,b'\r')]
+while time.time()-t0<48:
+    if steps and time.time()-t0>steps[0][0]: os.write(fd,steps.pop(0)[1])
+    if select.select([fd],[],[],.2)[0]:
+        try: d=os.read(fd,65536)
+        except OSError: break
+        sys.stdout.buffer.write(d); sys.stdout.flush()
+os.kill(pid,9)
+"""
     for f,c in (('stub.py',stub),('m.json',cfg),('c.json',json.dumps(home)),('p.py',pty)): open('/tmp/'+f,'w').write(c); sh('docker cp /tmp/%s work:/tmp/%s'%(f,f))
     sh("docker exec work sh -c 'mkdir -p /tmp/h; cat /tmp/c.json > /tmp/h/.claude.json'")
     for port,d in ((9991,'/tmp/a'),(9992,'/tmp/b')): sh('docker exec -d work python3 /tmp/stub.py %d %s'%(port,d))
     time.sleep(1); e='-e ANTHROPIC_API_KEY=%s -e ENABLE_TOOL_SEARCH=false -e HOME=/tmp/h -e TERM=xterm-256color -w /tmp/h work '%key
     sh('docker exec -e ANTHROPIC_BASE_URL=http://127.0.0.1:9991 '+e+'timeout 60 claude -p hello --mcp-config /tmp/m.json --dangerously-skip-permissions --debug-file /tmp/dbg1')
     verdict('one-shot','/tmp/a')
-    r=sh('docker exec -e ANTHROPIC_BASE_URL=http://127.0.0.1:9992 '+e+'python3 /tmp/p.py claude hello --mcp-config /tmp/m.json --dangerously-skip-permissions --debug-file /tmp/dbg2')
+    r=sh('docker exec -e ANTHROPIC_BASE_URL=http://127.0.0.1:9992 '+e+'python3 /tmp/p.py claude --mcp-config /tmp/m.json --dangerously-skip-permissions --debug-file /tmp/dbg2')
     verdict('long-running','/tmp/b')
-    if not sh('docker exec work cat /tmp/b/tools').stdout: print('SCREEN',re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]|\s+',' ',r.stdout)[-700:])
+    if 'chepherd' not in sh('docker exec work cat /tmp/b/tools').stdout: print('SCREEN',re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]|\s+',' ',r.stdout)[-700:])
+    print(sh("docker exec work sh -c 'grep -iE \"chepherd\" /tmp/dbg2 | grep -iE \"drop|connect|clos|tools\" | cut -c1-200 | head -14'").stdout)
     for n,m in ((1,'one-shot'),(2,'long-running')): out(m+' drops',sh("docker exec work grep -c 'connection dropped' /tmp/dbg%d"%n).stdout.strip())
 def restart():
     global cfg

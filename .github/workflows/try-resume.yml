@@ -1,0 +1,16 @@
+name: try-resume
+on: {push: {branches: [try/resume]}}
+permissions: {contents: read}
+jobs:
+  resume:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: {claude: [2.1.185, latest]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm install -g @anthropic-ai/claude-code@${{ matrix.claude }} > /dev/null && claude --version
+      - run: python3 .github/try/resume.py ${{ matrix.claude }}

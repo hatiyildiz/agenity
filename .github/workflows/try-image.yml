@@ -9,11 +9,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: new-pinned, ref: 770ed25e361078bf18eea3fb1c08c8e3b83fd833, claude: 2.1.185}
+          - {name: released-0.9.5, ref: 770ed25e361078bf18eea3fb1c08c8e3b83fd833, claude: 2.1.185}
+          - {name: main-now, ref: c31452c59207127447ce8c2fd334f51116f4e929, claude: 2.1.185}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with: {repository: openova-io/openova, ref: 79bc562fb2ca8dc621b14650fca33dc32fa55102, path: openova}
       - run: docker build -q -f openova/products/agenity/Containerfile --build-arg AGENITY_REF=${{ matrix.ref }} --build-arg VERSION=0.9.16 --build-arg CLAUDE_CODE_VERSION=${{ matrix.claude }} -t img openova
-      - run: python3 .github/try/probe.py ${{ matrix.name }}
-      - run: python3 .github/try/size.py
+      - run: pip install -q playwright && playwright install --with-deps chromium > /dev/null
+      - run: python3 .github/try/walk.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "shots-${{ matrix.name }}", path: shots}

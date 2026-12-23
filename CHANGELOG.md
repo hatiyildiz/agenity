@@ -29,6 +29,8 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 - With docker, an agent got the daemon's `HOME` and `TERM`. It now gets `/home/agent` and `xterm-256color`, as with podman.
 - When several agents called tools at the same time, a call could go on under another agent's name: a message named the wrong sender, `get_task` refused the recipient, and an agent could stop a session with another agent's role. Each call now keeps the name of the agent that made it.
 - In a repository that Agenity made or cloned, `.mcp.json` and `graphify-out/` showed up as new files, so an agent could commit them. Git now leaves them out there. In a folder of your own nothing changes: add them to its `.gitignore` if you want the same.
+- With podman and Agenity directly on the machine, only the first agent started in a repository cloned from GitHub or another git server. A second one, or the first one again, ended with `fork/exec …/podman: permission denied`. They start now, and the dashboard goes on showing the branch and the link of the repository.
+- With podman, agents could write in a cloned repository only when the state folder ended in `/state/chepherd`, so not with the one that Agenity takes by itself (`~/.local/state/chepherd-v05`). Every `--state-dir` works now.
 
 ### Security
 

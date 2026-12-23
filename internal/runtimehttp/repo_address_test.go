@@ -357,6 +357,13 @@ func TestTypedPasswordIsInNoAddress(t *testing.T) {
 			if got, want := gitIn(t, cwd, "remote", "get-url", "origin"), h.url+"/ada/demo.git"; got != want {
 				t.Errorf("origin is %s, want %s", got, want)
 			}
+			// With podman the clone will belong to the agents' user. The daemon
+			// goes on reading it, and other users do not get as far.
+			for path, want := range map[string]os.FileMode{cwd: 0o755, filepath.Dir(cwd): 0o700} {
+				if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != want {
+					t.Errorf("%s: %v, %v; want %v", path, fi.Mode().Perm(), err, want)
+				}
+			}
 			// The password is now the stored token, and reaches the agent as one.
 			eventually(t, "the token of the agent", func() bool {
 				b, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), "token"))

@@ -190,7 +190,12 @@ func (r *Runtime) prepareWorkspace(cwd string) []string {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
 		fmt.Fprintf(os.Stderr, "runtime: the repository in %s is not prepared: %v\n", cwd, err)
 	}
-	if !ofGitea {
+	if errors.Is(err, fs.ErrPermission) {
+		// Its settings cannot be read, but the name tells it: sandboxDir gives it
+		// to the clones of the embedded Gitea and to no other.
+		ofGitea = ofGitea || strings.HasPrefix(name, "embedded-")
+	}
+	if !ofGitea || gitea.AdminPass == "" {
 		return nil
 	}
 	return []string{giteaPasswordEnv + "=" + gitea.AdminPass}
@@ -219,6 +224,10 @@ func (r *Runtime) cleanOldState() {
 // in the state folder: in the list of git servers, in the settings of the clones
 // and in the names of their folders, in the session files and the saved teams.
 // The work in the clones stays.
+//
+// It also opens each clone for reading, and closes the folder that they are in
+// for the other users of the machine. With podman a clone belongs to the agents'
+// user after the first start, and the daemon still reads its address and branch.
 func CleanState(stateDir string) error {
 	providers, err := LoadGitProviders(stateDir)
 	errs := []error{err}
@@ -227,13 +236,21 @@ func CleanState(stateDir string) error {
 		gitea = info.CloneURLBase
 	}
 	moved := map[string]string{}
+	closed := os.Chmod(filepath.Join(stateDir, "workspaces"), 0o700) == nil
 	workspaces, _ := os.ReadDir(filepath.Join(stateDir, "workspaces"))
 	for _, e := range workspaces {
 		if !e.IsDir() {
 			continue
 		}
 		dir := filepath.Join(stateDir, "workspaces", e.Name())
-		had, _, err := prepareClone(dir, gitea)
+		var had []string
+		fi, err := e.Info()
+		if mode := fs.FileMode(0o055); err == nil && closed && fi.Mode()&mode != mode {
+			err = os.Chmod(dir, fi.Mode().Perm()|mode)
+		}
+		if err == nil {
+			had, _, err = prepareClone(dir, gitea)
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // not a repository
 		}

@@ -1242,7 +1242,7 @@ func (s *Server) resolveProviderCwd(providerID, fallbackCwd, cloneURL string) (s
 				user, password = "", user
 			}
 		}
-		return dir, s.gitClone(dir, 0o700, address, user, password)
+		return dir, s.gitClone(dir, address, user, password)
 	}
 	if fallbackCwd == "" {
 		fallbackCwd, _ = os.UserHomeDir()
@@ -1271,7 +1271,7 @@ func (s *Server) resolveEmbeddedCwd(repoName, fallbackCwd string) (string, error
 		return fallbackCwd, fmt.Errorf("embedded gitea: %w", err)
 	}
 	dir := sandboxDir(s.rt.StateDir(), repoName)
-	return dir, s.gitClone(dir, 0o755, info.CloneURLForRepo(repoName), info.AdminUser, info.AdminPass)
+	return dir, s.gitClone(dir, info.CloneURLForRepo(repoName), info.AdminUser, info.AdminPass)
 }
 
 // gitClone clones a repository into dir, unless one is there. The agents of a
@@ -1280,14 +1280,14 @@ func (s *Server) resolveEmbeddedCwd(repoName, fallbackCwd string) (string, error
 // #138 — user and password go to git through GIT_ASKPASS, a short-lived script
 // that prints them. They are never in the URL, so they are not on the command
 // line, which the whole machine can read, and not in .git/config.
-func (s *Server) gitClone(dir string, mode os.FileMode, address, user, password string) error {
+func (s *Server) gitClone(dir, address, user, password string) error {
 	lock, _ := s.cloning.LoadOrStore(dir, new(sync.Mutex))
 	lock.(*sync.Mutex).Lock()
 	defer lock.(*sync.Mutex).Unlock()
 	if _, err := os.Stat(filepath.Join(dir, ".git")); !os.IsNotExist(err) {
 		return nil
 	}
-	_ = os.MkdirAll(dir, mode)
+	_ = os.MkdirAll(dir, 0o755) // the folder above is closed, see CleanState
 	args, env := []string{"clone", "--depth=1", address, dir}, os.Environ()
 	if password != "" {
 		// With a token the name is only a placeholder.

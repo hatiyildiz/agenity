@@ -1,0 +1,19 @@
+# Not committed to the product. Which podman does the last stage of the Containerfile get?
+name: try-which-podman
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  which:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - run: |
+          printf 'FROM almalinux:9-minimal\n' > /tmp/C; sed -n '/^RUN microdnf/,/clean all/p' Containerfile >> /tmp/C; cat /tmp/C
+          docker build -q -t x -f /tmp/C /tmp
+          docker run --rm x sh -c 'cat /etc/almalinux-release; rpm -q podman containers-common containers-common-extra crun netavark aardvark-dns passt conmon git-core shadow-utils tzdata python3.12 libcurl-minimal curl-minimal glibc iptables-nft nftables; rpm -q --qf "%{NAME} %{BUILDTIME:date} %{SOURCERPM}\n" podman; podman --version; rpm -V podman; rpm -q --changelog podman | head -8; rpm -qa | wc -l' | sed 's/^/RESULT /'
+          docker run --rm x sh -c 'microdnf repoquery podman 2>/dev/null; grep -h -E "^(mirrorlist|baseurl|#baseurl)" /etc/yum.repos.d/*.repo | head -4' | sed 's/^/RESULT repo /'
+          docker create --name c x; docker cp c:/usr/bin/podman /tmp/podman; docker cp c:/usr/libexec/podman/netavark /tmp/ 2>/dev/null || true
+          go version -m /tmp/podman | grep -iE 'go1|podman/v5|mod|vcs|ldflags|tags' | cut -c1-400 | sed 's/^/RESULT /'
+          docker images x | sed 's/^/RESULT /'; docker inspect almalinux:9-minimal --format 'RESULT base {{.Created}} {{index .RepoDigests 0}}' || true

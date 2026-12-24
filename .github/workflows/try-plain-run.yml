@@ -1,0 +1,83 @@
+name: try-plain-run
+'on':
+  push:
+    branches:
+    - try/plain-run-*
+permissions:
+  contents: read
+jobs:
+  machine:
+    strategy:
+      fail-fast: 'false'
+      matrix:
+        include:
+        - os: ubuntu-latest
+          engine: podman
+          what: root_podman
+          parts: root_podman
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: '110'
+    name: ${{ matrix.what }} on ${{ matrix.os }}
+    steps:
+    - name: Room on the disk
+      run: 'sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL
+
+        df -h / | tail -1
+
+        '
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: '4'
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.27'
+    - name: This program and the commit before, as the releases are built
+      run: 'git log --oneline -3
+
+        git fetch -q --depth 1 origin try/plain-run-12 && git worktree add -q ../old FETCH_HEAD && git -C ../old log --oneline -1
+
+        python3 -m venv ../py && ../py/bin/pip install -q websockets
+
+        CGO_ENABLED=0 go build -o agenity .
+
+        (cd ../old && CGO_ENABLED=0 go build -o "$GITHUB_WORKSPACE/agenity-old" .)
+
+        mkdir -p ~/.local/bin && cp agenity ~/.local/bin/chepherd && cp agenity-old ~/.local/bin/chepherd-old
+
+        '
+    - name: The agent image
+      timeout-minutes: '25'
+      run: '${{ matrix.engine }} --version; id
+
+        ${{ matrix.engine }} build -q -t chepherd-agent:latest -f Dockerfile.agent .
+
+        '
+    - if: matrix.script == 'yes'
+      name: The image of the daemon, for scripts/start.sh
+      timeout-minutes: '20'
+      run: 'podman build -q -t chepherd:base -f Containerfile .
+
+        c=$(podman create chepherd:base) && mkdir -p web && podman cp $c:/app/web/dist web/dist && podman rm $c > /dev/null
+
+        # start.sh hands on no address of a model, so the image has the one of the stand-in.
+
+        printf ''FROM localhost/chepherd:base\nENV ANTHROPIC_BASE_URL=http://172.17.0.1:9991 LLM_BASE_URL=http://172.17.0.1:9991/v1 CHEPHERD_DEFAULT_MODEL=claude-opus-4-7 ENABLE_TOOL_SEARCH=false\n'' | podman build -q -t chepherd:this -f - .
+
+        systemctl --user enable --now podman.socket || true
+
+        ls -l /run/user/$(id -u)/podman/podman.sock; df -h / | tail -1
+
+        '
+    - if: matrix.what != 'Fedora'
+      name: This version
+      timeout-minutes: '75'
+      env:
+        STRICT: 'yes'
+        DAEMON_IMAGE: localhost/chepherd:this
+        UMASK: ${{ matrix.umask || '022' }}
+      run: OLD=~/.local/bin/chepherd-old ../py/bin/python .github/try/plain_run.py ${{ matrix.engine }} ~/.local/bin/chepherd '${{ matrix.what }}' ${{ matrix.parts }}; e=$?; df -h / | tail -1; exit $e
+      shell: bash
+    - if: matrix.what == 'Fedora'
+      name: Fedora
+      timeout-minutes: '80'
+      run: PARTS='copy homes tools_gone' bash .github/try/fedora.sh "$PWD/agenity" "$PWD/agenity-old"

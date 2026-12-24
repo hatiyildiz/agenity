@@ -114,7 +114,7 @@ func standInClient(dir string, argv []string) {
 	i := run + 1
 	for ; i < len(argv) && strings.HasPrefix(argv[i], "-"); i++ {
 		switch argv[i] {
-		case "-v", "--name", "--network", "--workdir":
+		case "-v", "--name", "--network", "--workdir", "--user":
 			i++
 		case "-e":
 			i++

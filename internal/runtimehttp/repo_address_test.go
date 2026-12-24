@@ -166,6 +166,7 @@ func embeddedGitea(t *testing.T, h *gitHost, state, password string) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(state, "embedded-gitea", "credentials.json"), string(b))
+	t.Setenv("CHEPHERD_CONTAINER_NETWORK", "container:chepherd") // as scripts/start.sh: only there Gitea is the sandbox
 	orig := ensureEmbeddedGiteaFn
 	ensureEmbeddedGiteaFn = func(string, string) (*runtime.EmbeddedGiteaInfo, error) { return &info, nil }
 	t.Cleanup(func() { ensureEmbeddedGiteaFn = orig })

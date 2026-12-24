@@ -27,8 +27,9 @@ import (
 )
 
 func TestP1_682_EmbeddedProvider_RoutesToEmbeddedPath_NotNotRegistered(t *testing.T) {
-	// A podman that answers yes: Gitea is the sandbox only where agents run in
-	// containers. Without them it is local_sandbox.go.
+	// A podman that answers yes, and the network of scripts/start.sh: Gitea is the
+	// sandbox only there. Else it is local_sandbox.go.
+	t.Setenv("CHEPHERD_CONTAINER_NETWORK", "container:chepherd")
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)

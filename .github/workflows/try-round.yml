@@ -1,0 +1,51 @@
+name: try-round
+on: {push: {branches: ['try/round-*']}}
+permissions: {contents: read}
+jobs:
+  three:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - run: bash .github/try/three.sh 2>&1 | sed 's/^/RESULT /'
+  all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - run: |
+          gofmt -l internal/runtime/come_back.go internal/runtime/desired.go internal/runtime/runtime.go internal/runtime/come_back_test.go internal/runtime/no_link_out_test.go | sed 's/^/RESULT not formatted: /'
+          go vet ./... && GOOS=darwin go build ./... && echo "RESULT vet and builds ok"
+          go test ./... -race -count=1 > all.txt 2>&1; echo "RESULT all tests: exit $?, ok $(grep -c '^ok' all.txt)"
+          grep -hE '^(FAIL|--- FAIL|    --- FAIL|panic)' all.txt | cut -c1-200 | sed 's/^/BAD /'; ! grep -qE '^FAIL' all.txt
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - run: |
+          go test -race -count=1 -v ./internal/persistence/... > pg.txt 2>&1; echo "RESULT store: exit $?, passed $(grep -c -- '--- PASS' pg.txt), skipped $(grep -c -- '--- SKIP' pg.txt)"
+          grep -E -- '--- (FAIL|SKIP)' pg.txt | cut -c1-160 | sed 's/^/RESULT /'; ! grep -qE '^FAIL' pg.txt
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - run: |
+          mkdir -p $RUNNER_TEMP/b; for k in "" -race; do go test $k -c -o $RUNNER_TEMP/b/new$k ./cmd/runner; done
+          git worktree add -q ../before a5bf3881d207f4c17b23c06e6a503c5f9482bbf1; cd ../before; for k in "" -race; do go test $k -c -o $RUNNER_TEMP/b/old$k ./cmd/runner; done
+          cd cmd/runner; uptime | sed 's/^/RESULT /'
+          for load in 0 8; do for i in $(seq $load); do (timeout 600 sh -c 'while :; do :; done' &) ; done
+            for r in 1 2 3; do for v in old new old-race new-race; do
+              $RUNNER_TEMP/b/$v -test.run 'TestV094Walk_F2_DataChannel_BeatsHTTPBaseline$' -test.count=8 -test.v > o.txt 2>&1
+              echo "RESULT load $load $v: fail $(grep -c '^--- FAIL' o.txt) speedup $(grep -oE '[0-9.]+x$' o.txt | tr '\n' ' ') dc $(grep -oE 'median \(n=200\): .*' o.txt | awk 'NR%2{print $NF}' | tr '\n' ' ')"
+            done; done; done

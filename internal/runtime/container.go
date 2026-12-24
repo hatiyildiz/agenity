@@ -201,7 +201,7 @@ func containerNamePrefix(uuid string) string {
 // scripts/start.sh. Empty if the file doesn't exist (= we're not
 // running inside the chepherd container; podman talks to its own
 // storage locally).
-const hostPodmanSocketPath = "/run/host-podman/podman.sock"
+var hostPodmanSocketPath = "/run/host-podman/podman.sock" // a test sets it
 
 // agentImage is what every container of an agent runs.
 const agentImage = "chepherd-agent:latest"
@@ -355,6 +355,12 @@ func (r *PodmanRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd 
 		"-v", hostHome+":/home/agent:rw,U",
 		"--workdir", cwd,
 	)
+	if len(podmanArgs()) > 1 {
+		// Session.Close ends this client with SIGTERM. Over the socket, podman 4 and newer
+		// hands that on to the agent and stays. An agent that ignores it then costs the 5
+		// seconds of Close and the 5 of StopContainer, more than Shutdown waits for all.
+		podArgs = append(podArgs, "--sig-proxy=false")
+	}
 	for i, m := range mounts {
 		from, flags := toHostPath(m.From), ":"+m.Mode
 		if i == 0 {

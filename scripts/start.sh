@@ -75,6 +75,15 @@ if [ ! -S "${HOST_PODMAN_SOCK}" ]; then
   }
 fi
 
+# Without a podman here that the one in the image talks to, Agenity comes up and no agent starts.
+if [[ "$(podman run --rm --network none --entrypoint podman -v "${HOST_PODMAN_SOCK}:/s" "${IMAGE}" \
+    --remote --url unix:///s version 2>&1 || true)" == *"too old"* ]]; then
+  echo "FATAL: ${IMAGE} needs podman 4.0 or newer on this machine, which has $(podman --version)." >&2
+  echo "       Nothing was stopped or changed. Ubuntu has a newer one from 24.04 on. Until you update," >&2
+  echo "       stay with Agenity 0.9.9: git checkout v0.9.9, and build its image as its README says." >&2
+  exit 1
+fi
+
 mkdir -p "${STATE_DIR}" "${REPOS_DIR}"
 
 # Stop any existing instance

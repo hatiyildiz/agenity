@@ -19,7 +19,7 @@ Agents that completed a full message round trip in the last test (June 2026): Cl
 
 ## Quick start
 
-You need Linux with rootless [podman](https://podman.io), Node 22 to build the dashboard, and a signed-in Claude Code (`~/.claude`) or a key for another agent.
+You need Linux with rootless [podman](https://podman.io) 4.0 or newer (`podman --version`), Node 22 to build the dashboard, and a signed-in Claude Code (`~/.claude`) or a key for another agent.
 
 ```bash
 git clone https://github.com/agenity-org/agenity && cd agenity

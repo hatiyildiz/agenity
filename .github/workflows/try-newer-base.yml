@@ -1,0 +1,13 @@
+# Not committed to the product. What docker and podman do with SIGTERM to `run`.
+name: try-newer-base
+on: {push: {branches: ['try/newer-base*']}}
+permissions: {contents: read}
+jobs:
+  probe:
+    strategy: {fail-fast: false, matrix: {on: [ubuntu-22.04, ubuntu-24.04, ubuntu-latest]}}
+    name: signals on ${{ matrix.on }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/try/probe.py

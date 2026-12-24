@@ -1,0 +1,44 @@
+name: try-read-pty
+on:
+  push:
+    branches: ['try/read-pty-*']
+permissions:
+  contents: read
+jobs:
+  terminals:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - name: build
+        run: |
+          uname -a; ls -la /dev/pts 2>/dev/null; go version
+          go vet ./internal/ptyhost/...
+          go test -c -race -o new.test ./internal/ptyhost/session
+          go test -modfile=zz_old.mod -c -race -o old.test ./internal/ptyhost/session
+          go version -m new.test | grep creack; go version -m old.test | grep creack
+      - name: the package, new library, -race
+        if: always()
+        run: go test ./internal/ptyhost/... -race -count=2
+      - name: the new test, new library, 20 times
+        if: always()
+        run: cd internal/ptyhost/session && ../../../new.test -test.v -test.run TestEveryStartHasItsOwnTerminal -test.count=20 | grep -v '^==='
+      - name: the new test, old library, 10 times (red on Linux)
+        if: always()
+        run: cd internal/ptyhost/session && ../../../old.test -test.v -test.run TestEveryStartHasItsOwnTerminal -test.count=10 | grep -v '^===' || true
+      - name: hard cases, old library
+        if: always()
+        run: cd internal/ptyhost/session && ../../../old.test -test.v -test.run 'TestZZ(Tail|Storm|BlockedWrite|ChildSide)' -test.timeout 150s 2>&1 | grep -v '^===' | cut -c1-300 | head -150
+      - name: hard cases, new library
+        if: always()
+        run: cd internal/ptyhost/session && ../../../new.test -test.v -test.run 'TestZZ(Tail|Storm|BlockedWrite|ChildSide)' -test.timeout 150s 2>&1 | grep -v '^===' | cut -c1-300 | head -150
+      - name: left over
+        if: always()
+        run: ps -Ao pid,ppid,etime,command | grep -E 'stty|seq 1 20000|new\.test|old\.test' | grep -v grep || echo nothing

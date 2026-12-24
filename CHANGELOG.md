@@ -21,6 +21,7 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 - A handoff did not work from the dashboard: Agenity did not know which conversation the agent had, unless somebody set its ID by hand. It also looked for it in the wrong folder when the agents run in containers. Now the target goes on with the conversation of the source, and keeps its own model and briefing. The source is stopped before the target starts, neither can be renamed in between, and when the container of the source cannot be stopped, the answer, the target and the list of events say so.
 - With podman or docker, an agent whose container needed more than two seconds to start was reported as failed, for example on a busy machine. Agenity looks for up to 20 seconds now while podman or docker is still at it.
 - An open terminal in the dashboard could stay on the old screen after a restart of its agent, and what you typed there went nowhere until you loaded the page again. It connects to the restarted agent now, and to one that came back.
+- On rare occasions an agent did not start, with `operation not permitted` or `/dev/pts/0: no such file or directory`, or it shared the terminal of another agent. The library that opens the terminals had taken terminal 0 instead of the new one; Agenity uses its corrected version now.
 
 ### Added
 

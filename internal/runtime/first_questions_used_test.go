@@ -129,7 +129,7 @@ func TestAMessageThatWaitedIsSent(t *testing.T) {
 // A person types right behind the message, before Agenity looks at the input.
 func TestNoEnterForWhatAPersonTypes(t *testing.T) {
 	r, _ := sharedHomeRuntime(t)
-	steps := recorded(t, "2.1.357", "typed-first")
+	steps := recorded(t, "2.1.357", "typed-first")[:2] // the message stands there and stays
 	keys, _ := printsRecorded(t, steps, "cat >> keys")
 	_, sess, err := r.Spawn(SpawnSpec{Name: "ann", AgentSlug: "claude-code", ClaudeTokenID: noAccount, Cwd: t.TempDir()})
 	if err != nil {

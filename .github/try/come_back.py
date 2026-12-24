@@ -63,7 +63,7 @@ class Image:
         h = s.vol + '/claude-home'; s.work, s.folder = s.vol + '/workspaces/proof', '/var/chepherd/state/workspaces/proof'
         write(h + '/.claude.json', {'hasCompletedOnboarding': True, 'bypassPermissionsModeAccepted': True, 'autoPermissionsNotificationCount': 99})
         write(h + '/.claude/.credentials.json', SIGN_IN); write(s.work + '/README', ''); write(s.vol + '/types.json', TYPES)
-        write(TOP + '/lookup/credentials.json', {'claudeAiOauth': {'accessToken': 'x', 'expiresAt': 4102444800000}})
+        if not os.path.exists(TOP + '/lookup'): write(TOP + '/lookup/credentials.json', {'claudeAiOauth': {'accessToken': 'x', 'expiresAt': 4102444800000}})
         sh('sudo', 'chown', '-R', '1000:1000', s.vol, TOP + '/lookup')
     def run(s, *more):
         h = s.vol + '/claude-home'

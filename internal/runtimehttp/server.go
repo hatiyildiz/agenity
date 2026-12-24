@@ -1250,7 +1250,7 @@ func (s *Server) resolveEmbeddedCwd(ctx context.Context, repoName, fallbackCwd s
 	if repoName == "" {
 		repoName = "workspace"
 	}
-	if cr := s.rt.ContainerRuntime(); cr != nil && cr.Name() == "bare" {
+	if !s.rt.ReachesEmbeddedGitea() {
 		return localSandbox(s.rt.StateDir(), repoName)
 	}
 	info, err := ensureEmbeddedGiteaFn(s.rt.StateDir(), repoName)

@@ -17,6 +17,15 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 
 ### Fixed
 
+- **`agenity run` works with podman and Docker without `scripts/start.sh`.** Whoever installed Agenity and started it with `agenity run` got no agent when podman or Docker was there with the agent image: the containers were to share the network of a container named `chepherd`, which only `scripts/start.sh` makes. Now they start and have Agenity's tools, and nothing has to be set.
+  - On Linux an agent gets the network that podman or Docker gives to every container. Agenity's tools come to it through a file, `tools/mounted/tools.sock` in the state folder. They ask for the token there too.
+  - On a Mac, and with Docker Desktop, containers run in a virtual machine. An agent finds the tools there by the name that containers have for your machine.
+  - `CHEPHERD_CONTAINER_NETWORK` and `CHEPHERD_MCP_URL` mean what they did. If you set them only to get this to work, you can remove them.
+  - When it cannot work, the start of an agent says what to do, and so does the terminal: when no socket can be made in the state folder, when Docker does not have the agent image, and when Docker runs without root (rootless), where an agent cannot write into its own home.
+- When only Docker had the agent image and podman was installed too, Agenity took podman, and no agent started. It takes Docker now.
+- The built-in sandbox of the launch page did not work after `agenity run` with podman or Docker. It is a plain Git repository there now, as without containers. With `scripts/start.sh` it stays on the Git server that Agenity brings.
+- With Docker, no agent started when your user does not have the number 1000 (`id -u`), because the agent could not write into its own home. It runs with your number now.
+- `scripts/stop.sh` said "chepherd was not running" and left Agenity running while agents ran, and `scripts/start.sh` could not replace it then. So an update did nothing. Both end the agents first now. To stop an older version, use the `scripts/stop.sh` of this one.
 - A restart of an agent kept neither its access to git nor the arguments it was started with. A change of its briefing or model since the start is kept now too. As before, a restarted agent begins a new conversation.
 - A handoff did not work from the dashboard: Agenity did not know which conversation the agent had, unless somebody set its ID by hand. It also looked for it in the wrong folder when the agents run in containers. Now the target goes on with the conversation of the source, and keeps its own model and briefing. The source is stopped before the target starts, neither can be renamed in between, and when the container of the source cannot be stopped, the answer, the target and the list of events say so.
 - With podman or docker, an agent whose container needed more than two seconds to start was reported as failed, for example on a busy machine. Agenity looks for up to 20 seconds now while podman or docker is still at it.
@@ -43,6 +52,7 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 - A start with the conversation of another agent (`resume_uuid`) is refused, and the answer names that agent. Hand the conversation over instead. Agenity cannot see which conversation an agent picks by itself, with `--continue` or `/resume`.
 - A team cannot be deleted while an agent of it may still come back. Remove the agent first.
 - `agenity` without a word prints the help. It opened a terminal page that said NOT RUNNING, also while Agenity was running.
+- `agenity doctor` starts a container for a moment and says whether agents in containers reach Agenity's tools.
 - `agenity doctor` no longer asks for `tmux` and `gh`; Agenity runs neither. It finds the service that `agenity init` left behind and says how to remove it.
 
 ### Removed

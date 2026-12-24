@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -198,10 +197,10 @@ func containerNamePrefix(uuid string) string {
 
 // hostPodmanSocketPath is the path inside the chepherd container at
 // which the host's rootless podman socket is bind-mounted. Matches
-// scripts/start.sh. Empty if the file doesn't exist (= we're not
-// running inside the chepherd container; podman talks to its own
-// storage locally).
-const hostPodmanSocketPath = "/run/host-podman/podman.sock"
+// scripts/start.sh. The file doesn't exist when we're not running
+// inside the chepherd container; podman talks to its own storage
+// locally then. See besideAgents. Only tests change it.
+var hostPodmanSocketPath = "/run/host-podman/podman.sock"
 
 // agentImage is what every container of an agent runs.
 const agentImage = "chepherd-agent:latest"
@@ -212,7 +211,7 @@ const agentImage = "chepherd-agent:latest"
 // call lands on the host daemon. Otherwise return just ["podman"] so
 // dev-mode (chepherd running on the host directly) uses local storage.
 func podmanArgs() []string {
-	if _, err := os.Stat(hostPodmanSocketPath); err == nil {
+	if besideAgents() {
 		return []string{"podman", "--remote", "--url", "unix://" + hostPodmanSocketPath}
 	}
 	return []string{"podman"}
@@ -328,36 +327,14 @@ func (r *PodmanRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd 
 		// this chepherd binary's UUID so a parallel chepherd binary
 		// on the same host can't clobber or reap these containers.
 		"--name", containerNamePrefix(r.instanceUUID)+agentName,
-		// #365 — network mode. Default is slirp4netns
-		// (rootless-friendly; no CNI plugin required) which matches
-		// the CHEPHERD_MCP_URL=ws://10.0.2.100:... env contract. Pre-
-		// #365 default was "bridge" which fails on rootless podman
-		// without CNI ("failed to mount netns directory for rootless
-		// cni: no such file or directory", exit 127). Operators on
-		// rootful podman with CNI installed (or who explicitly want
-		// per-pod network isolation) override via the CHEPHERD_CONTAINER_NETWORK
-		// env var.
-		"--network", agentNetworkMode(),
-		// #372 P0 — DROP explicit --add-host. Podman 4.x+ provides
-		// host.containers.internal DNS resolution automatically under
-		// slirp4netns + bridge. My #370 added an explicit
-		// "--add-host host.containers.internal:host-gateway" that
-		// Podman REJECTS with "Error: invalid IP address in add-host:
-		// host-gateway" → exit 125 → container dies before claude
-		// starts. host-gateway is a Docker convention; Podman's
-		// equivalent is the auto-injected entry under
-		// slirp4netns/bridge modes.
-		// Operators on Podman versions older than 4.x OR Docker who
-		// need an explicit shim can set CHEPHERD_MCP_URL to a
-		// direct IP override (e.g. CHEPHERD_MCP_URL=ws://10.0.2.2:9090/mcp/ws
-		// for slirp4netns gateway).
 		// Per-agent persistent home (claude session files, config).
 		"-v", hostHome+":/home/agent:rw,U",
 		"--workdir", cwd,
 	)
+	podArgs = append(podArgs, agentNetwork()...)
 	for i, m := range mounts {
 		from, flags := toHostPath(m.From), ":"+m.Mode
-		if i == 0 {
+		if i == 0 && m.Mode != "ro" {
 			// Working repo — read/write. ,U flag is conditional: SAFE on
 			// chepherd-managed workspace clones (under state-dir), FATAL
 			// on operator-owned host bind mounts (recursive chown fails
@@ -542,6 +519,9 @@ func (r *PodmanRuntime) ProbeContainerRunning(name string) (bool, string, error)
 
 // ─── Docker ──────────────────────────────────────────────────────────────────
 
+// daemonUser is who runs the daemon. Only tests change it.
+var daemonUser = func() (uid, gid int) { return os.Getuid(), os.Getgid() }
+
 type DockerRuntime struct {
 	instanceUUID string // see PodmanRuntime.instanceUUID
 }
@@ -610,7 +590,6 @@ func (r *DockerRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd 
 	dockerArgs := []string{
 		"docker", "run", "--interactive", "--tty", // #363: corpse persists
 		"--name", containerNamePrefix(r.instanceUUID) + agentName,
-		"--network", agentNetworkMode(),
 		"-v", agentHomeDir + ":/home/agent:rw",
 		"--workdir", cwd,
 		"-e", "HOME=/home/agent",
@@ -619,6 +598,13 @@ func (r *DockerRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd 
 		"-e", "DISABLE_AUTOUPDATER=1",
 		"-e", "COPILOT_AUTO_UPDATE=false", // #copilot self-update EACCES-derails the agent; disable it
 		"-e", "COPILOT_ALLOW_ALL=true", // #copilot folder-trust modal swallows the knock; this skips it (A/B-verified)
+	}
+	dockerArgs = append(dockerArgs, agentNetwork()...)
+	// The image's user has the number 1000. A person with another one owns the folders
+	// that are mounted, and docker does not change that. Root stays out of it: an agent
+	// is never root.
+	if uid, gid := daemonUser(); hostOS == "linux" && uid != 1000 && uid != 0 {
+		dockerArgs = append(dockerArgs, "--user", fmt.Sprintf("%d:%d", uid, gid))
 	}
 	for _, m := range mounts {
 		dockerArgs = append(dockerArgs, "-v", m.From+":"+m.At+":"+m.Mode)
@@ -694,10 +680,8 @@ func (r *BareExecRuntime) SetInstanceUUID(string) {}
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
 // mcpMounts returns the `-v host:container:mode` strings needed to give a
-// container access to chepherd's MCP infrastructure. As of v0.8 the MCP
-// transport is HTTP/WS over TCP — there is no Unix socket to bind-mount,
-// so the agent reaches chepherd via DNS (host.containers.internal on
-// Podman, the chepherd Service on K8s). We still mount:
+// container access to chepherd's MCP infrastructure. How it reaches the
+// tool server is decided in agent_network.go. These it needs in any case:
 //   - CHEPHERD_MCP_CONFIG  → the session dir containing .mcp.json (ro)
 //   - the chepherd binary  → looked up via os.Executable (ro), so the
 //     agent's stdio→WS bridge subprocess can launch
@@ -732,32 +716,15 @@ func mcpMounts(env []string) []string {
 	//     the host podman daemon. Skip the mount; the chepherd-agent
 	//     image ships its own /usr/local/bin/chepherd binary (built
 	//     by Dockerfile.agent) so the MCP bridge launches from the
-	//     image's copy.
-	if _, err := os.Stat(hostPodmanSocketPath); err != nil {
-		// Dev mode — host has the executable.
-		if exe, err := os.Executable(); err == nil {
-			if _, err := os.Stat(exe); err == nil {
-				mounts = append(mounts, exe+":"+exe+":ro")
-			}
-		}
+	//     image's copy. So it does on a Mac, whose programs do not
+	//     run in a container.
+	if exe := mountedProgram(); exe != "" {
+		mounts = append(mounts, exe+":"+exe+":ro")
 	}
 
 	return mounts
 }
 
-// HostAddrForAgent returns an IP address agent containers can dial to
-// reach chepherd's MCP listener on :9090. Two modes:
-//
-//  1. Chepherd is running INSIDE a pod (its own inner podman manages
-//     agents): the inner-bridge gateway (typically 10.88.0.1) IS the
-//     chepherd container's IP from the agent's perspective. Use it.
-//
-//  2. Chepherd is running on the host directly: the rootless-podman
-//     bridge gateway is a phantom (not routed to a real host interface),
-//     so we fall back to the host's primary outbound IP via the
-//     UDP-socket-LocalAddr trick.
-//
-// Returns "" if neither mode resolves; callers default CHEPHERD_MCP_URL.
 // workspaceMountFlags returns the podman mount flags for the cwd bind.
 // Returns ":rw,U" when cwd is in the workspaces/ tree of the state folder
 // (safe to recursive-chown), ":rw" otherwise. Both are paths as the daemon
@@ -778,21 +745,6 @@ func workspaceMountFlags(cwd, stateDir string) string {
 		return ":rw"
 	}
 	return ":rw,U"
-}
-
-func HostAddrForAgent() string {
-	// With sibling-container architecture, the chepherd container is
-	// reachable by name on the same podman network, OR by the host's
-	// outbound IP. Try outbound first.
-	c, err := net.Dial("udp4", "1.1.1.1:53")
-	if err != nil {
-		return ""
-	}
-	defer c.Close()
-	if addr, ok := c.LocalAddr().(*net.UDPAddr); ok {
-		return addr.IP.String()
-	}
-	return ""
 }
 
 // hostClaudeCredentialsPath returns the path to the host's Claude credentials
@@ -850,55 +802,9 @@ func hostOAuthCredsPath(spec agentOAuthCredsSpec) string {
 	return p
 }
 
+// imageExists says whether podman has the image. One that only docker has is of no
+// use to podman.
 func imageExists(image string) bool {
 	base := podmanArgs()
-	if err := exec.Command(base[0], append(append([]string{}, base[1:]...), "image", "exists", image)...).Run(); err == nil {
-		return true
-	}
-	if err := exec.Command("docker", "image", "inspect", image).Run(); err == nil {
-		return true
-	}
-	return false
-}
-
-// agentNetworkMode returns the podman/docker --network argument used
-// when spawning agent containers. Override via CHEPHERD_CONTAINER_NETWORK
-// env var for operators who explicitly need per-pod bridge isolation.
-//
-// Common values:
-//   - "container:chepherd" (default; SHARED NETNS — agent reaches MCP at 127.0.0.1:9090)
-//   - "chepherd-net"       (user-defined podman network; requires netavark OR CNI plugins)
-//   - "slirp4netns:port_handler=slirp4netns" (rootless host-loopback; broken on Podman 3.x)
-//   - "host"               (no isolation; simplest)
-//   - "bridge"             (per-pod isolation; requires CNI plugin)
-//   - "none"               (no network at all)
-//
-// #414 P0 — shared-netns is the architectural answer that works on ALL
-// hosts. Pre-#414 default was "chepherd-net" which requires either
-// netavark (Podman 4.x+) OR working CNI plugins (#403/#406/#442/#443
-// detection chain). On Podman 3.x hosts where rootless-CNI plumbing
-// (rootless-cni-infra helper image, slirp4netns 1.2+, firewall plugin
-// config version 1.0.0) is broken or missing, chepherd-net silently
-// fell back to slirp4netns which kernel-isolates host loopback →
-// agent can't reach chepherd MCP at all → operator-visible -32000.
-//
-// Shared netns (container:chepherd) makes the agent see chepherd's
-// network namespace directly: 127.0.0.1:9090 IS the chepherd MCP
-// listener via loopback. No CNI, no netavark, no slirp4netns gateway
-// hops, no port forwards. Same primitive used by Kubernetes pod
-// sidecars. Works on every podman + docker version with shared-netns
-// support (all of them).
-//
-// Architect verified live 2026-05-31 via doctor --mcp:
-//
-//	--network=chepherd-net   → broken (rootless CNI plumbing dead)
-//	--network=slirp4netns... → TCP unreachable (kernel isolation)
-//	--network=container:chepherd → ALL CHECKS PASS
-//
-// Refs #365 P0 #398 #406 #414.
-func agentNetworkMode() string {
-	if m := os.Getenv("CHEPHERD_CONTAINER_NETWORK"); m != "" {
-		return m
-	}
-	return "container:chepherd"
+	return exec.Command(base[0], append(append([]string{}, base[1:]...), "image", "exists", image)...).Run() == nil
 }

@@ -17,9 +17,9 @@ func sandboxDir(stateDir, name string) string {
 	return runtime.WorkspaceDir(stateDir, "embedded-"+name)
 }
 
-// localSandbox is the built-in sandbox of a daemon that runs its agents without
-// containers, where Gitea cannot start: a plain git repository with the branch
-// main and one first commit. It needs no network. A sandbox that exists is used
+// localSandbox is the built-in sandbox of a daemon that does not run in its own
+// container (scripts/start.sh), where it would not reach Gitea: a plain git
+// repository with the branch main and one first commit. It needs no network. A sandbox that exists is used
 // again.
 //
 // All agents of a team ask for it at the same moment. Each makes a repository

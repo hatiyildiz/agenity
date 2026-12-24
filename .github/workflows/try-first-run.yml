@@ -1,8 +1,8 @@
 name: try-first-run
-on: {push: {branches: [try/first-run-three]}}
+on: {push: {branches: [try/first-run-four]}}
 permissions: {contents: read}
 env:
-  NEW: f93786b820d48acee61b6df31a8a02d140afd8df
+  NEW: b12e98657f4057a982e3b750e533b7064d6844c0
   OLD: a1b4aa05868ba5a87c84510d378228bc3545adf9   # 0.9.7
 jobs:
   podman:

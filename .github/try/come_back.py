@@ -68,9 +68,11 @@ class Image:
     def run(s, *more):
         h = s.vol + '/claude-home'
         sh('docker', 'run', '-d', '--name', 'daemon', '--user', '1000:1000', *s.limits, '-p', f'{WEB}:8080', '--add-host', 'model:host-gateway', '-v', s.vol + ':/var/chepherd/state', '-v', h + '/.claude:/home/chepherd/.claude',
-           '-v', h + '/.claude.json:/home/chepherd/.claude.json', '-v', TOP + '/lookup:/var/chepherd/daemon-lookup:ro', '-e', 'CHEPHERD_AUTH_MODE=none', '-e', 'CHEPHERD_DEFAULT_MODEL=claude-opus-4-7', '-e', 'KUBERNETES_SERVICE_HOST=',
+           '-v', TOP + '/lookup:/var/chepherd/daemon-lookup:ro', '-e', 'CHEPHERD_AUTH_MODE=none', '-e', 'CHEPHERD_DEFAULT_MODEL=claude-opus-4-7', '-e', 'KUBERNETES_SERVICE_HOST=',
            '-e', 'CHEPHERD_CLAUDE_CREDS_PATH=/var/chepherd/daemon-lookup/credentials.json', '-e', f'ANTHROPIC_BASE_URL=http://model:{PORT}', '-e', 'CHEPHERD_AGENTS_PATH=/var/chepherd/state/types.json',
-           s.img, 'run', '--headless', '--listen', '0.0.0.0:8080', '--state-dir', '/var/chepherd/state', '--no-shepherd', '--agent', 'claude-code', *more)
+           # as in the chart: a link to the file on the volume, and not a mount of that one file
+           '--entrypoint', 'sh', s.img, '-c', 'ln -sfn /var/chepherd/state/claude-home/.claude.json /home/chepherd/.claude.json && exec /usr/local/bin/chepherd-entrypoint "$@"', 'workspace',
+           'run', '--headless', '--listen', '0.0.0.0:8080', '--state-dir', '/var/chepherd/state', '--no-shepherd', '--agent', 'claude-code', *more)
     def remove(s): s.saved = s.log(); sh('docker', 'rm', '-f', 'daemon', must=False)
     def killed(s): sh('docker', 'kill', 'daemon'); sh('docker', 'start', 'daemon')
     def restarted(s): sh('docker', 'restart', '-t', '30', 'daemon')

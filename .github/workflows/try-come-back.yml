@@ -1,7 +1,7 @@
 # Put this file under .github/workflows/ and come_back.py under .github/try/ of a branch try/come-back-two.
 # REF: the commit to try, OLD: the version before; both have to be on GitHub.
 name: try-come-back
-on: {push: {branches: [try/come-back-two]}}
+on: {push: {branches: [try/come-back-three]}}
 permissions: {contents: read}
 env:
   REF: ${{ github.sha }}
@@ -11,6 +11,7 @@ jobs:
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 70
+    strategy: {fail-fast: false, matrix: {round: [1, 2, 3, 4]}}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -19,25 +20,3 @@ jobs:
       - run: docker build -q -f openova/products/agenity/Containerfile --build-arg AGENITY_REF=$REF --build-arg VERSION=0.9.16 --build-arg CLAUDE_CODE_VERSION=$CLAUDE -t img openova
       - run: pip install -q websockets
       - run: python3 .github/try/come_back.py image img-old
-  machine:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix: {way: [podman, bare]}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: {go-version: '1.25'}
-      - uses: actions/setup-node@v4
-        with: {node-version: 22}
-      - run: pip install -q websockets && go build -o agenity .
-      - if: matrix.way == 'bare'
-        run: npm install -g @anthropic-ai/claude-code@$CLAUDE > /dev/null && claude --version
-      - if: matrix.way == 'podman'
-        name: The agent image, with the address of the stand-in for the model
-        run: |
-          podman --version
-          podman build -q -t agent-base -f Dockerfile.agent --build-arg CLAUDE_VERSION=$CLAUDE .
-          printf 'FROM localhost/agent-base\nENV ANTHROPIC_BASE_URL=http://127.0.0.1:9991\n' | podman build -q -t chepherd-agent:latest -
-      - run: python3 .github/try/come_back.py ${{ matrix.way }}

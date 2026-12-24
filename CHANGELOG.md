@@ -4,6 +4,31 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 
 ## [Unreleased]
 
+### Added
+
+- **The agents come back after a restart** ([#769](https://github.com/agenity-org/agenity/issues/769)). Until now a restart of Agenity ended them all. Now it does not matter whether Agenity is stopped, killed, or replaced by a new container on the same state folder: at its next start every agent that ran comes back by itself. So does one that had crashed and that nobody stopped, however long ago that was.
+  - It has the same name, team, folder, briefing, model and access to git, and the role that it had last in its team. Claude Code goes on with its conversation. Other programs begin a new one; so does a Claude Code that nobody had written to yet, or whose conversation is not found. The dashboard says when one began anew.
+  - It runs on the same Claude account. When that one was removed, or has expired and cannot be renewed, it runs on another one, and the dashboard names both.
+  - A restart costs next to nothing: Agenity types nothing into an agent that came back before a person or another agent writes to it. That includes a supervising agent; when it had made rounds, they go on with the first message. Claude Code itself asks its model one word ("quota", for an answer of one token) at every start, as it does without Agenity.
+  - An agent that you had stopped stays away, and so does one that ended by itself without an error, as with `/exit`. When a stop cannot be saved, for example because the disk is full, Agenity says so. The agent then stays in the list, and you can remove it once more.
+  - They start one after another, and only while there is memory for one more (350 MiB). One that ends early or cannot be started is tried again after a pause, three times in all. When there is no working Claude account it waits until there is one. An agent that does not run is in the list with the reason and the time of the next try, and you can start or remove it there. Over the web API that is `POST /api/v1/sessions/<name>/start` and `DELETE /api/v1/sessions/<name>`.
+  - An agent that ends Agenity each time it starts is given up after the third time. One that is there each time Agenity is told to stop within two minutes is given up after the tenth.
+  - `agenity run --agents-come-back=false`, or `AGENITY_AGENTS_COME_BACK=false`, switches it off. The agents are still in the list, and you can start each one. A new agent with the name of a listed one takes its place as soon as it runs. When you switch it on again later, all that are in the list then start.
+  - The tokens for git are not stored for this; they are looked up at each start. Of the arguments that somebody gave an agent over the web API (`agent_args`), Agenity stores only the flags of Claude Code that hold no key and no task, such as `--effort high`. An agent that was started with any other argument is shown and not started. Its name and briefing are stored as you typed them, so put no key there.
+  - Agents that ran before the update to this version do not come back at its first start. Going back to the version before works; there no agent comes back. When you update again after that, everybody comes back who ran when you went back, also an agent that you stopped in between.
+
+### Changed
+
+- One Agenity works with a state folder. A second one on the same folder ends at once and names the folder: it would start every agent once more.
+- No two agents go on with one conversation. A start with the conversation of another agent (`resume_uuid`) is refused, and the answer names that agent. Hand the conversation over instead.
+- A team cannot be deleted while an agent of it may still come back. Remove the agent first.
+
+### Fixed
+
+- A restart of an agent kept neither its access to git nor the arguments it was started with. A change of its briefing or model since the start is kept now too. As before, a restarted agent begins a new conversation.
+- A handoff did not work from the dashboard: Agenity did not know which conversation the agent had, unless somebody set its ID by hand. It also looked for it in the wrong folder when the agents run in containers. Now the target goes on with the conversation of the source, and keeps its own model and briefing. The source is stopped before the target starts, neither can be renamed in between, and when the container of the source cannot be stopped, the answer, the target and the list of events say so.
+- Two seconds after each start Agenity looks for the container of the agent. It did so for an agent that had been stopped meanwhile too, and the log showed an error that was none.
+
 ## [0.9.7] — 2026-12-24
 
 ### Fixed

@@ -112,7 +112,7 @@ func TestPostSpawnContainerCheck_Running_NoInbox(t *testing.T) {
 	stub := &probeStubRuntime{running: true, probed: probed}
 	rt := newTestRuntime(t, stub)
 
-	go rt.postSpawnContainerCheck("alpha", 0)
+	go rt.postSpawnContainerCheck("alpha", &sessionActivity{}, 0)
 	select {
 	case <-probed:
 	case <-time.After(time.Second):
@@ -137,7 +137,7 @@ func TestPostSpawnContainerCheck_NotRunning_InboxEntry(t *testing.T) {
 	}
 	rt := newTestRuntime(t, stub)
 
-	go rt.postSpawnContainerCheck("beta", 0)
+	go rt.postSpawnContainerCheck("beta", &sessionActivity{}, 0)
 	select {
 	case <-probed:
 	case <-time.After(time.Second):
@@ -169,7 +169,7 @@ func TestPostSpawnContainerCheck_InspectError_NoInbox(t *testing.T) {
 	}
 	rt := newTestRuntime(t, stub)
 
-	go rt.postSpawnContainerCheck("gamma", 0)
+	go rt.postSpawnContainerCheck("gamma", &sessionActivity{}, 0)
 	select {
 	case <-probed:
 	case <-time.After(time.Second):

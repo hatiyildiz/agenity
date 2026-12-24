@@ -11,6 +11,7 @@
 -->
 <script>
   import { onMount, onDestroy } from 'svelte';
+  import { comingBack } from '../../../lib/comingBack.js';
   let { selectedAgent, sessions, node } = $props();
 
   // Per-pane override: if node.config.agent is set, that wins; otherwise
@@ -131,6 +132,7 @@
     // sessions update (Resume / spawn) re-fires attachTo and dials cleanly.
     const sess = (sessions || []).find(s => s.name === name);
     if (!sess || sess.live === false) {
+      if (sess?.coming_back) term.write(comingBack(sess));
       attached = null;
       return;
     }

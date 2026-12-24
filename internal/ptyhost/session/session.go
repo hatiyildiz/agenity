@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -124,7 +125,18 @@ type Session struct {
 	// Used by callers (e.g. send_to_session) to implement a typing-skip
 	// delay (FOUNDER_TYPING_SKIP_SECONDS) before injecting coach messages.
 	lastOperatorWrite time.Time
+
+	// told is closed when somebody has given the agent something to do.
+	told     chan struct{}
+	tellOnce sync.Once
 }
+
+// Tell says that somebody has given the agent something to do. A person who
+// presses Enter does so by Write; whoever injects the words of somebody calls it.
+func (s *Session) Tell() { s.tellOnce.Do(func() { close(s.told) }) }
+
+// Told is closed once that has happened.
+func (s *Session) Told() <-chan struct{} { return s.told }
 
 // Spec describes how to spawn the agent process inside the PTY.
 type Spec struct {
@@ -189,6 +201,7 @@ func New(id string, spec Spec) (*Session, error) {
 		subscribers: make(map[*Subscriber]struct{}),
 		done:        make(chan struct{}),
 		readDone:    make(chan struct{}),
+		told:        make(chan struct{}),
 	}
 
 	go s.readLoop()
@@ -327,6 +340,9 @@ func (s *Session) Write(p []byte) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	s.lastOperatorWrite = time.Now()
+	if bytes.ContainsRune(p, '\r') {
+		s.Tell()
+	}
 	return f.Write(p)
 }
 

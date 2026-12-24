@@ -245,6 +245,16 @@ func New(rt *runtime.Runtime) *Server {
 		},
 	}
 	if rt != nil {
+		rt.GitAccess(s.gitAccess)
+		// Whoever starts a claude-code, and also when it comes back by itself:
+		// its first questions are answered, else it waits there for ever.
+		rt.AddSpawnHook(func(sess *session.Session, name string) {
+			if _, info := rt.Get(name); info != nil && info.AgentSlug == "claude-code" {
+				go autoDismissClaudeFirstRunPrompts(sess, info.Resumed)
+			}
+		})
+	}
+	if rt != nil {
 		// #194 — Skill Library.
 		if sk, err := skills.NewStore(rt.StateDir()); err == nil {
 			s.skills = sk
@@ -1133,6 +1143,16 @@ func (s *Server) collectVCSTokenEnv(providerID string) []string {
 	return out
 }
 
+// gitAccess is what an agent gets that a person starts: the variables above, also
+// when it comes back. R1 (#132) — with them `gh`, `glab`, `git push` etc. work
+// inside the container without re-entering credentials.
+//
+// ANTHROPIC_API_KEY is never among them: claude-code refuses to start when it has
+// that and a sign-in ("Auth conflict: Both a token (claude.ai) and an API key set").
+func (s *Server) gitAccess(providerID string) []string {
+	return stripEnvKey(s.collectVCSTokenEnv(providerID), "ANTHROPIC_API_KEY")
+}
+
 // resolveProviderCwd maps a provider_id to a working directory.
 // cloneURL, when non-empty, is the specific repo URL the operator selected
 // in the Stage 2 discovery tree (#651). It overrides the provider's generic
@@ -1333,6 +1353,9 @@ func (s *Server) listSessionsMerged(ctx context.Context) []map[string]any {
 			liveIDs[info.ID] = struct{}{} // key by ID to match SessionStore.List()
 			out = append(out, infoToMap(info, true))
 		}
+		for _, info := range s.rt.Waiting() { // with "coming_back"
+			out = append(out, infoToMap(info, false))
+		}
 		// #671 — surface #669/#672 externally-registered + hub-discovered
 		// peers here too, so the dashboard /api/v1/sessions matches what the
 		// MCP agenity.list tool returns (parity; see mcpserver/server.go
@@ -1444,24 +1467,7 @@ func (s *Server) sessionsRoot(w http.ResponseWriter, r *http.Request) {
 				systemPrompt = prompts.Worker
 			}
 		}
-		// R1 (#132) — inject VCS tokens into the agent environment so
-		// `gh`, `glab`, `git push` etc. work inside the container without
-		// re-entering credentials. Sources, in priority order:
-		//   1. The selected provider's token (per-provider, set during
-		//      git-provider registration in the wizard).
-		//   2. Vault tokens matching standard provider env vars
-		//      (GITHUB_TOKEN, GITLAB_TOKEN, GITEA_TOKEN, ANTHROPIC_API_KEY).
-		//
-		// IMPORTANT: when the agent will use a Claude OAuth token (the
-		// usual flow — non-empty ClaudeTokenID OR any non-empty Claude
-		// OAuth credential available), we MUST NOT inject ANTHROPIC_API_KEY
-		// because claude-code refuses to start with both set ("Auth
-		// conflict: Both a token (claude.ai) and an API key set"). The
-		// API key path is reserved for explicit API-only configs (which
-		// the agent would request via env later, not the auto flow).
-		spawnEnv := s.collectVCSTokenEnv(req.ProviderID)
-		spawnEnv = stripEnvKey(spawnEnv, "ANTHROPIC_API_KEY")
-		info, sess, err := s.rt.Spawn(runtime.SpawnSpec{
+		info, _, err := s.rt.Spawn(runtime.SpawnSpec{
 			Name:            req.Name,
 			AgentSlug:       req.Agent,
 			Team:            req.Team,
@@ -1472,7 +1478,8 @@ func (s *Server) sessionsRoot(w http.ResponseWriter, r *http.Request) {
 			StatSheet:       req.StatSheet,
 			AgentArgs:       args,
 			ClaudeTokenID:   req.ClaudeTokenID,
-			Env:             spawnEnv,
+			GitAccess:       true,
+			GitProvider:     req.ProviderID,
 			DisableGraphify: req.DisableGraphify,
 			// #651 — carry the Stage 2 clone_url so SessionInfo stores the
 			// lossless repo URL (dashboard repo link is exact, not decoded
@@ -1490,20 +1497,21 @@ func (s *Server) sessionsRoot(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		if sess != nil && (req.Agent == "" || req.Agent == "claude-code") {
-			go autoDismissClaudeFirstRunPrompts(sess)
-		}
 		writeJSON(w, http.StatusCreated, info)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
-// busyOr400 is the status for a restart or a handoff that was refused: 409 when one
-// of the agents is only just being started, restarted or handed off.
+// busyOr400 is the status for a stop, a restart or a handoff that was refused: 409
+// when one of the agents is only just being started, restarted or handed off, 500
+// when a stop could not be saved.
 func busyOr400(err error) int {
-	if errors.Is(err, runtime.ErrBusy) {
+	switch {
+	case errors.Is(err, runtime.ErrBusy):
 		return http.StatusConflict
+	case errors.Is(err, runtime.ErrNotSaved):
+		return http.StatusInternalServerError
 	}
 	return http.StatusBadRequest
 }
@@ -1602,6 +1610,18 @@ func (s *Server) sessionByName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An agent that waits to come back is started now, or was given up and is
+	// tried again, because a person asks for it.
+	if sub == "start" && r.Method == http.MethodPost {
+		info, err := s.rt.Start(name)
+		if err != nil {
+			writeJSON(w, busyOr400(err), map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, info)
+		return
+	}
+
 	var (
 		sess *session.Session
 		info *runtime.SessionInfo
@@ -1615,6 +1635,26 @@ func (s *Server) sessionByName(w http.ResponseWriter, r *http.Request) {
 		if s.rt != nil && (sub == "" && r.Method == http.MethodDelete || sub == "restart" || sub == "handoff") {
 			if err := s.rt.Busy(name); err != nil {
 				writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if s.rt != nil {
+			for _, waits := range s.rt.Waiting() {
+				if waits.Name != name {
+					continue
+				}
+				if sub == "" && r.Method == http.MethodDelete {
+					if err := s.rt.Stop(name); err != nil {
+						writeJSON(w, busyOr400(err), map[string]any{"error": err.Error()})
+						return
+					}
+					writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleaned": true, "wasLive": false})
+					return
+				}
+				writeJSON(w, http.StatusGone, map[string]any{
+					"error": fmt.Sprintf("%q does not run (%s). POST /api/v1/sessions/%s/start starts it, DELETE removes it", name, waits.ComingBack.State, name),
+					"name":  name, "live": false, "coming_back": waits.ComingBack,
+				})
 				return
 			}
 		}
@@ -1675,8 +1715,8 @@ func (s *Server) sessionByName(w http.ResponseWriter, r *http.Request) {
 		// /agent-card (#404 P0.1, capabilities surface).
 		writeJSON(w, http.StatusOK, s.rt.BuildPeerStatus(name))
 	case sub == "" && r.Method == http.MethodDelete:
-		if err := s.rt.Stop(name); errors.Is(err, runtime.ErrBusy) {
-			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		if err := s.rt.Stop(name); errors.Is(err, runtime.ErrBusy) || errors.Is(err, runtime.ErrNotSaved) {
+			writeJSON(w, busyOr400(err), map[string]any{"error": err.Error()})
 			return
 		}
 		// #377 P0 TRIGGER layer: also delete the persistence row so the
@@ -1720,7 +1760,7 @@ func (s *Server) sessionByName(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.rt.Rename(name, req.NewName); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, busyOr400(err), map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": req.NewName})
@@ -2610,7 +2650,9 @@ func (s *Server) templateApply(w http.ResponseWriter, r *http.Request) {
 		if m.Agent == "claude-code" && !ov.Fresh {
 			resumeUUID := ov.ResumeUUID
 			if resumeUUID == "" && req.ResumeStrategy == "latest-in-cwd" {
-				resumeUUID = s.latestClaudeSessionUUID(memberCwd)
+				if latest := s.latestClaudeSessionUUID(memberCwd); !s.rt.InConversation(latest) { // one of them has it
+					resumeUUID = latest
+				}
 			}
 			if resumeUUID != "" {
 				agentArgs = append(agentArgs, "--resume", resumeUUID)
@@ -2653,15 +2695,6 @@ func (s *Server) templateApply(w http.ResponseWriter, r *http.Request) {
 			res.Err = err.Error()
 		} else {
 			_, _ = s.rt.JoinTeam(m.Name, team, m.Role, m.BriefOverride)
-			// Fire the first-run-prompts auto-dismisser for every
-			// claude-code member — without this, template-spawned
-			// agents sit on the "Yes, I trust this folder" prompt
-			// forever (the per-session POST handler fires this for
-			// solo spawns, but templateApply was missing it).
-			agentSlug := firstNonEmpty(ov.Agent, m.Agent)
-			if newSess != nil && (agentSlug == "" || agentSlug == "claude-code") {
-				go autoDismissClaudeFirstRunPrompts(newSess)
-			}
 			// If the spawned member is a shepherd, kick off its watch
 			// loop so it actually starts ticking (otherwise it'd sit at
 			// the trust prompt indefinitely).
@@ -3568,7 +3601,7 @@ func (s *Server) claudeLoginBegin(w http.ResponseWriter, r *http.Request) {
 	// "Press Enter to continue" → "Bypass permissions" warning. Watch
 	// the ring buffer for marker text and inject the right reply only
 	// AFTER each marker appears — blind Enter-spam races the prompts.
-	go autoDismissClaudeFirstRunPrompts(sess)
+	go autoDismissClaudeFirstRunPrompts(sess, false)
 	writeJSON(w, http.StatusAccepted, map[string]string{"name": name})
 }
 
@@ -3655,12 +3688,25 @@ func claudeAutoDismissFirstUnfired(tail string, fired []bool) int {
 	return -1
 }
 
+// claudeAsks says whether the prompt with this marker is open at the end of what
+// was printed: its last line follows, and the line below claude-code's own input
+// does not.
+func claudeAsks(tail, marker string) bool {
+	after := tail[strings.LastIndex(tail, marker):]
+	return strings.Contains(after, "Entertoconfirm") && !strings.Contains(after, "bypasspermissionson")
+}
+
 // autoDismissClaudeFirstRunPrompts watches sess's ring buffer for the
 // first-run prompts claude-code prints + injects the right reply per
 // prompt so the OAuth URL surfaces without operator interaction.
 // Returns once the canonical Claude OAuth URL is detected or after a
 // timeout — the polling URL endpoint handles the rest.
-func autoDismissClaudeFirstRunPrompts(sess *session.Session) {
+//
+// A resumed claude-code first prints the conversation it goes on with, and that
+// may show any of these prompts, from long ago. An answer would then be the next
+// message to the model, which nobody wrote. So there a prompt is answered only
+// when it is open, twice in a row.
+func autoDismissClaudeFirstRunPrompts(sess *session.Session, resumed bool) {
 	// #411 P0 — steps moved to package-level claudeAutoDismissSteps so
 	// the regression test in p0_411_*_test.go can exercise the matcher
 	// without spinning up a real PTY.
@@ -3688,6 +3734,7 @@ func autoDismissClaudeFirstRunPrompts(sess *session.Session) {
 	// fired BEFORE the prompt rendered and the function returned,
 	// leaving the agent wedged forever.
 	fired := make([]bool, len(steps))
+	seen := -1
 	deadline := time.Now().Add(180 * time.Second)
 	idleTicks := 0
 	for time.Now().Before(deadline) {
@@ -3712,10 +3759,13 @@ func autoDismissClaudeFirstRunPrompts(sess *session.Session) {
 			if fired[i] {
 				continue
 			}
-			if strings.Contains(tail, st.marker) {
+			if strings.Contains(tail, st.marker) && (!resumed || claudeAsks(tail, st.marker)) {
 				fireIdx = i
 				break
 			}
+		}
+		if resumed && fireIdx != seen {
+			seen, fireIdx = fireIdx, -1
 		}
 		if fireIdx >= 0 {
 			reply := steps[fireIdx].reply

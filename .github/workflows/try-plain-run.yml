@@ -1,0 +1,43 @@
+name: try-plain-run
+on: {push: {branches: ['try/plain-run-*']}}
+permissions: {contents: read}
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+    name: mac with ${{ matrix.engine }}
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - name: The program for the Mac and for the image
+        run: |
+          CGO_ENABLED=0 go build -o agenity . && CGO_ENABLED=0 GOOS=linux go build -ldflags '-s -w' -o agenity-linux .
+          mkdir -p small && cp agenity-linux small/chepherd && cp scripts/agent-entrypoint.sh small/agent-entrypoint && cp scripts/lean-coder.py small/lean-coder
+          printf 'FROM public.ecr.aws/docker/library/python:3.12-slim\nRUN apt-get update -qq && apt-get install -y -qq curl procps git > /dev/null && useradd -m -u 1000 -s /bin/bash agent\nCOPY --chmod=755 chepherd agent-entrypoint lean-coder /usr/local/bin/\nUSER agent\nWORKDIR /home/agent\nLABEL org.agenity.claude-code=small\nENTRYPOINT ["/usr/local/bin/agent-entrypoint"]\n' > small/Dockerfile
+      - if: matrix.engine == 'podman'
+        name: podman machine
+        timeout-minutes: 15
+        run: |
+          curl -fsSL -o p.pkg https://github.com/containers/podman/releases/download/v5.7.0/podman-installer-macos-amd64.pkg && sudo installer -pkg p.pkg -target / | tail -2
+          echo /opt/podman/bin >> $GITHUB_PATH; export PATH=/opt/podman/bin:$PATH; podman --version
+          podman machine init --cpus 2 --memory 4096 --disk-size 20 2>&1 | tail -3
+          podman machine start 2>&1 | tail -15
+          podman info --format '{{.Host.ServiceIsRemote}} {{.Version.Version}} {{.Host.Distribution.Distribution}}'
+      - if: matrix.engine == 'docker'
+        name: docker in a virtual machine
+        timeout-minutes: 30
+        run: |
+          brew install colima docker 2>&1 | grep -v '^#' | tail -15
+          colima start --cpu 2 --memory 4 --disk 20 2>&1 | tail -15
+          docker info --format '{{.OperatingSystem}} {{.ServerVersion}}'
+      - name: Agenity
+        timeout-minutes: 12
+        run: |
+          ${{ matrix.engine }} build -q -t chepherd-agent:latest small
+          mkdir -p bin; for p in docker git python3 colima; do test -z "$(which $p)" || ln -sf "$(which $p)" bin/$p; done
+          PATH_WITHOUT_PODMAN="$PWD/bin:/usr/bin:/bin:/usr/sbin:/sbin" python3 .github/try/mac.py ${{ matrix.engine }} ./agenity

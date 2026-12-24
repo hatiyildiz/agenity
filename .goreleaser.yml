@@ -7,6 +7,10 @@ before:
     # -count=1 as in CI: without it go writes a log of its own beside each test,
     # and that write fails while a test acts as if the disk were full.
     - go test -count=1 ./...
+    # The program contains the dashboard. After the Go steps, because npm brings
+    # packages that may hold Go files.
+    - npm --prefix web ci
+    - npm --prefix web run build
 
 builds:
   - id: chepherd
@@ -14,6 +18,12 @@ builds:
     binary: chepherd
     env:
       - CGO_ENABLED=0
+    # With this tag nothing builds when web/dist lacks the dashboard's page.
+    tags:
+      - dashboard
+    hooks:
+      # No release without the tag.
+      post: sh -c "go version -m '{{ .Path }}' | grep -q -- -tags=dashboard"
     ldflags:
       - -s -w
       - -X github.com/agenity-org/agenity/cmd.Version={{.Version}}

@@ -23,20 +23,34 @@ import (
 // buildDaemon compiles the program this repository ships.
 func buildDaemon(t *testing.T) string {
 	t.Helper()
+	bin, err := build(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func build(t *testing.T, args ...string) (bin string, err error) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("starts the real program")
 	}
+	bin = filepath.Join(t.TempDir(), "agenity")
+	cmd := exec.Command("go", append(append([]string{"build", "-o", bin}, args...), ".")...)
+	cmd.Dir = repository(t)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build: %w\n%s", err, out)
+	}
+	return bin, nil
+}
+
+func repository(t *testing.T) string {
+	t.Helper()
 	gomod, err := exec.Command("go", "env", "GOMOD").Output()
 	if err != nil {
 		t.Fatalf("go env GOMOD: %v", err)
 	}
-	bin := filepath.Join(t.TempDir(), "agenity")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Dir = filepath.Dir(strings.TrimSpace(string(gomod)))
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
-	return bin
+	return filepath.Dir(strings.TrimSpace(string(gomod)))
 }
 
 type startedDaemon struct {

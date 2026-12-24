@@ -79,6 +79,12 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run build
+      # The program with the dashboard in it, as a release builds it.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - run: go build -tags dashboard -o /dev/null .
+        working-directory: .
       # The page and the wizard in a real browser, against a stand-in for the
       # daemon. npx takes the Playwright of the lock file, and it its Chromium.
       - run: npx playwright install --with-deps chromium

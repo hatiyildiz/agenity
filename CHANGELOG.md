@@ -7,8 +7,10 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 ### Fixed
 
 - `agenity run` in a terminal showed nothing after its first lines, and neither Ctrl-C nor SIGTERM ended it. It now says where the dashboard is, which file holds the sign-in token and how to stop it, and stays in the foreground. Ctrl-C ends it and its agents.
-- The program of a release does not contain the dashboard, but the start sent you to an address that answered 404. It now says that the dashboard is missing and prints the commands that build it for your version. With `--web-dir` it names the page of the dashboard itself, `/app/`.
-- `install.sh` in the root of the repository built the dashboard and did not give it to the service and the start script, so their address answered 404 too.
+- **The dashboard is part of the program.** After an installation with Homebrew, the install script or an archive of a release, `agenity run` sent you to an address that answered 404, because the dashboard was not there. Now you open the address and see it, with nothing to build. `--web-dir` still serves the one in a folder instead. A program without a dashboard, for example from `go install`, says so and prints the commands that build it.
+- `install.sh` in the root of the repository built the dashboard and did not give it to the service and the start script, so their address answered 404 too. Now it builds a program that contains it.
+- After an update the browser asks for the pages of the new version. Before, it could show old ones, above all after a step back to an older version.
+- A folder of the dashboard without a page, for example `/_astro/`, showed a list of its files. It no longer does.
 
 ### Removed
 

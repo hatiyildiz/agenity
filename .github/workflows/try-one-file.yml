@@ -1,0 +1,14 @@
+name: try-one-file
+on: {push: {branches: [try/one-file]}}
+permissions: {contents: read}
+jobs:
+  one:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: {way: [file, link, folder], version: [2.1.185, 2.1.357]}
+    steps:
+      - uses: actions/checkout@v4
+      - run: printf 'FROM node:22-bookworm\nRUN npm install -g @anthropic-ai/claude-code@${{ matrix.version }}\n' | docker build -q -t one -
+      - run: python3 .github/try/one_file.py ${{ matrix.way }} ${{ matrix.version }}

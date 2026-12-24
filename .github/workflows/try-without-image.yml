@@ -1,0 +1,47 @@
+# Not committed to the product. A machine with podman 3.4.4: from 0.9.9 in its image to `agenity run` on the machine itself.
+name: try-without-image
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  move:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - run: |
+          git worktree add -q $HOME/old e05c04c
+          for t in $HOME/old $PWD; do (cd $t/web && npm ci --silent > /dev/null 2>&1 && npm run build > /dev/null 2>&1); done
+          podman build -q -t chepherd:latest -f $HOME/old/Containerfile $HOME/old | tail -1; go build -tags dashboard -o $HOME/agenity .
+          podman build -q -t chepherd-agent:latest -f Dockerfile.agent . | tail -1; podman --version
+      - name: The move
+        run: |
+          cat > .github/try/move.py <<'END'
+          import os, re, sys, time
+          sys.argv = ['read.py', 'none']; src = open('.github/try/read.py').read().rsplit("{'machine22'", 1)[0]
+          sys.path.insert(0, '.github/try'); __file__ = os.path.abspath('.github/try/read.py'); exec(src)
+          H = HOME; S = f'{H}/.local/state/chepherd'; OLD = f'{H}/old'; JOIN = os.getcwd(); folder(H)
+          names = lambda a: [(x.get('name'), x.get('state') or x.get('status') or x.get('exited')) for x in (lambda j: j if isinstance(j, list) else j.get('sessions', []))(json.loads(a.api('GET', '/api/v1/sessions')[1]))]
+          def run(what, *more, port=8083):
+              log = f'{H}/{what.split()[0]}.log'; p = subprocess.Popen([f'{H}/agenity', 'run', '--listen', f'127.0.0.1:{port}', '--cwd', f'{H}/repos', *more], stdout=open(log, 'w'), stderr=subprocess.STDOUT, cwd=f'{H}/repos', stdin=subprocess.DEVNULL)
+              b = Agenity(port=port); say(what + ': answers', b.up()); return p, b, log
+          def look(what, b, log, state):
+              b.token = open(f'{state}/auth.printed').read().strip(); say(what + ': sign-in, dashboard', f"{b.api('GET', '/api/v1/sessions')[0]} {b.api('GET', '/app/')[0]}"); say(what + ': agents it knows', names(b))
+          def bad(what, log): say(what + ': its log', '\n'.join(sorted({l[:230] for l in open(log, errors='replace').read().split('\n') if re.search('(?i)error|fail|warn|cannot|denied|come-back', l)})) or 'nothing', 1800)
+          a = Agenity(); c, r = sh('bash', 'scripts/start.sh', cwd=OLD); say('0.9.9 in its image', f'exit {c}, answers {a.up()}'); a.sign_in(); first = a.token
+          a.agent('0.9.9', 'ann', '/home/chepherd/repos/proof', 'claude-code'); say('0.9.9: agents', names(a))
+          c, r = sh('bash', f'{JOIN}/scripts/stop.sh', cwd=JOIN); say('stop.sh of the join', f'exit {c}: {r}'); say('left', sh('podman', 'ps', '-a', '--format', '{{.Names}} {{.Status}}')[1] or 'nothing')
+          p, b, log = run('default folder', '--state-dir', f'{H}/.local/state/chepherd-v05'); look('default folder', b, log, f'{H}/.local/state/chepherd-v05'); say('default folder: same token as before', b.token == first); p.terminate(); p.wait(40)
+          for n in (1, 2):
+              w = f'same folder, start {n}'; p, b, log = run(f'same{n} {w}', '--state-dir', S); look(w, b, log, S); say(w + ': same token as before', b.token == first)
+              if n == 2: back = wait(60, lambda: ' Up' in b.box('ben')); say(w + ': ben (claude-code) comes back', f'{bool(back)} {b.box("ben")} {b.tools("ben") if back else ""}')
+              else: b.agent(w, 'ben', f'{H}/repos/proof', 'claude-code'); b.agent(w, 'cat', f'{H}/repos/proof')
+              if n == 2: b.end(w, 'ben')
+              t = time.time(); p.terminate(); p.wait(60); say(w + ': SIGTERM', f'{time.time() - t:.1f} s, left {sh("podman", "ps", "-a", "--format", "{{.Names}} {{.Status}}")[1] or "nothing"}'); bad(w, log)
+          c, r = sh('bash', 'scripts/start.sh', cwd=OLD); say('0.9.9 in its image again, same folder', f'exit {c}, answers {a.up()}'); a.sign_in(); say('same token', a.token == first); a.agent('0.9.9 again', 'eve', '/home/chepherd/repos/proof')
+          END
+          python3 .github/try/move.py

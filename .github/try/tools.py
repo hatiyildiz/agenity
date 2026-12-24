@@ -24,7 +24,7 @@ for _ in range(60):
 for n in ('ann', 'bob'): api('POST', '/api/v1/sessions', {'name': n, 'agent': 'claude-code', 'cwd': '/var/chepherd/state/workspaces/proof', 'team': 'crew', 'role': 'worker'})
 time.sleep(12)
 print('RESULT', which, 'runs:', {s['name']: s.get('live') for s in api('GET', '/api/v1/sessions')['sessions']})
-files = sh('sudo', 'find', vol + '/sessions', vol + '/workspaces', '-name', '.mcp.json').stdout.split(); print('RESULT', which, 'settings:', [f[len(vol):] for f in files])
+files = sh('sudo', 'find', vol + '/sessions', '-name', '.mcp.json').stdout.split(); print('RESULT', which, 'settings:', [f[len(vol):] for f in files])
 for f in files:
     entry = json.loads(sh('sudo', 'cat', f).stdout)['mcpServers']['agenity']; me = entry['env']['CHEPHERD_AGENT_NAME']
     print('RESULT', which, me, 'has the tool server', entry['command'], entry['args'])
@@ -44,10 +44,11 @@ for f in files:
         return got, err
     got, err = talk(*ask); names = [t['name'] for t in got.get(2, {}).get('result', {}).get('tools', [])]
     say(names, f'{me}: {len(names)} tools {names[:40]} {err[-300:] if not names else ""}')
-    lists = [n for n in names if n in ('list_sessions', 'list_agents', 'get_team_state', 'list_peers', 'whoami')]
+    lists = [n for n in names if n in ('agenity.list', 'agenity.list_peers')]
     for n in lists[:2]:
         got, err = talk(*ask, {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': n, 'arguments': {}}}, wait=3)
-        a = json.dumps(got.get(3, {}).get('result', got.get(3))); say('ann' in a and 'bob' in a or n == 'whoami' and me in a, f'{me} calls {n}: {a[:260]}')
+        a = json.dumps(got.get(3, {}).get('result', got.get(3))); say('ann' in a and 'bob' in a or n == 'agenity.list_peers' and {'ann': 'bob', 'bob': 'ann'}[me] in a, f'{me} calls {n}: {a[:260]}')
 r = sh('docker', 'exec', '-w', '/var/chepherd/state/workspaces/proof', 'daemon', 'sh', '-c', 'timeout 60 claude mcp list 2>&1 | sed "s/Bearer .*//"'); print('RESULT', which, 'claude mcp list in the folder of the agents:', r.stdout[-400:])
+print('RESULT', which, 'the file in the shared folder is', sh('docker', 'exec', 'daemon', 'readlink', '/var/chepherd/state/workspaces/proof/.mcp.json').stdout.strip())
 print('RESULT', which, 'does the name exist:', sh('docker', 'exec', 'daemon', 'getent', 'hosts', 'host.containers.internal').returncode == 0)
 print('BAD:', bad); sys.exit(bool(bad))

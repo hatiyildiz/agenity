@@ -1,0 +1,20 @@
+package runtime
+
+import (
+	"os"
+	"os/exec"
+)
+
+// Only for a trial: with FORKS=1 other goroutines of this process start programs all the time.
+func init() {
+	if os.Getenv("FORKS") != "1" || len(os.Args) > 1 && os.Args[1][0] != '-' {
+		return
+	}
+	for range 2 {
+		go func() {
+			for {
+				_ = exec.Command("/bin/true").Run()
+			}
+		}()
+	}
+}

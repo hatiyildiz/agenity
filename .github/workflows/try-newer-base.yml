@@ -1,0 +1,22 @@
+# Not committed to the product. Health of a container in `podman ps`, and podman for the user chepherd of the image.
+name: try-newer-base
+on: {push: {branches: ['try/newer-base*']}}
+permissions: {contents: read}
+jobs:
+  health:
+    strategy: {fail-fast: false, matrix: {on: [ubuntu-22.04, ubuntu-24.04, ubuntu-latest]}}
+    name: health on ${{ matrix.on }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: python3 .github/try/probe.py
+      - if: matrix.on != 'ubuntu-22.04'
+        run: podman build -q -t new:1 -f Containerfile . && python3 .github/try/probe.py localhost/new:1
+      - if: matrix.on == 'ubuntu-24.04'
+        run: |
+          docker build -q -t new -f Containerfile .
+          git worktree add -q $HOME/old e05c04c; docker build -q -t old -f $HOME/old/Containerfile $HOME/old
+          sysctl kernel.apparmor_restrict_unprivileged_userns; sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+          for i in old new; do echo "RESULT $i, podman unshare as chepherd: $(docker run --rm --privileged --user chepherd --entrypoint podman $i unshare cat /proc/self/uid_map 2>&1 | tr -s ' \n' ' ')"; done

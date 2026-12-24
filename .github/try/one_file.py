@@ -18,7 +18,7 @@ if r.returncode: sys.exit(r.stderr)
 if way == 'link': print(sh('docker', 'exec', 'c-link', 'ln', '-s', '/vol/.claude.json', '/home/node/.claude.json').stderr)
 broken = stopped = ready = 0; why = ''
 for n in range(ROUNDS):
-    ps = [subprocess.Popen(['docker', 'exec', 'c-' + way, 'sh', '-c', 'sleep 9 | script -qec "timeout -s KILL 7 claude --dangerously-skip-permissions" /dev/null'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _ in range(AGENTS)]
+    ps = [subprocess.Popen(['docker', 'exec', 'c-' + way, 'sh', '-c', 'sleep 9 | script -qec "timeout --foreground -s KILL 7 claude --dangerously-skip-permissions" /dev/null'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _ in range(AGENTS)]
     said = [p.communicate()[0].decode(errors='replace') for p in ps]
     stopped += sum('onfiguration' in s and 'invalid' in s for s in said)
     ready += sum('permissions' in s and 'nfiguration' not in s for s in said)

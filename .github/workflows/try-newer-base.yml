@@ -1,0 +1,47 @@
+# Not committed to the product. What changed after the first reading, used as people use it.
+name: try-newer-base
+on: {push: {branches: ['try/newer-base*']}}
+permissions: {contents: read}
+env:
+  OLD_REF: e05c04c  # v0.9.9
+jobs:
+  image:
+    name: the image, and the step of the release workflow
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: redhat-actions/buildah-build@v2
+        id: build
+        with: {image: someone/agenity, tags: latest, containerfiles: ./Containerfile, build-args: "VERSION=latest"}
+      - name: The step of release-images.yml, with this image and with one whose podman does not run
+        env: {IMG: '${{ steps.build.outputs.image-with-tag }}'}
+        run: |
+          echo "RESULT the image is called $IMG"
+          python3 .github/try/step.py "$IMG" > $HOME/step.sh; cat $HOME/step.sh
+          c=0; bash -e $HOME/step.sh || c=$?; echo "RESULT new image: exit $c"; test $c = 0 || echo "BAD: the step refuses the image"
+          printf 'FROM localhost/%s\nRUN rm /usr/bin/podman\n' "$IMG" > $HOME/broken; podman build -q -t localhost/someone/broken:latest -f $HOME/broken .
+          python3 .github/try/step.py someone/broken:latest > $HOME/step.sh
+          c=0; bash -e $HOME/step.sh || c=$?; echo "RESULT an image without podman: exit $c"; test $c != 0 || echo "BAD: the step takes a broken image"
+      - name: What is in it
+        env: {IMG: 'localhost/${{ steps.build.outputs.image-with-tag }}'}
+        run: |
+          inside() { podman run --rm --entrypoint "$1" "$IMG" "${@:2}" 2>&1 | tr '\n' ' '; echo; }
+          echo "RESULT parts: $(inside sh -c '. /etc/os-release; echo $PRETTY_NAME; podman --version; rpm -q podman; python3 --version; command -v python3')"
+          echo "RESULT subuid, subgid: $(inside cat /etc/subuid /etc/subgid)"
+          echo "RESULT graphify with python3: $(inside python3 -c 'import graphify; print("found")')"
+          echo "RESULT podman unshare as the user chepherd: $(podman run --rm --privileged --user chepherd --entrypoint podman "$IMG" unshare cat /proc/self/uid_map 2>&1 | tr '\n' ' ')"
+          printf 'FROM %s\nRUN microdnf -y install python3-pyyaml\n' "$IMG" > $HOME/onit; podman build -q -t localhost/onit:1 -f $HOME/onit .
+          echo "RESULT python3 in an image on top with a python package of the distribution: $(IMG=localhost/onit:1; podman run --rm --entrypoint sh $IMG -c 'python3 --version; python3 -c "import graphify; print(\"graphify found\")"' 2>&1 | tr '\n' ' ')"
+          echo "RESULT size: $(podman image inspect --format '{{.Size}}' "$IMG")"
+          podman save -q "$IMG" | docker load -q; docker tag "$IMG" chepherd:scan
+      - id: trivy
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@v0.36.0
+        with: {image-ref: 'chepherd:scan', severity: 'HIGH,CRITICAL', exit-code: '1', ignore-unfixed: true, format: 'table'}
+      - id: grype
+        continue-on-error: true
+        uses: anchore/scan-action@v7
+        with: {image: 'chepherd:scan', severity-cutoff: high, fail-build: true, only-fixed: true, output-format: table}
+      - run: |
+          echo "RESULT Trivy as in the workflow: ${{ steps.trivy.outcome }}"
+          echo "RESULT the second scanner: ${{ steps.grype.outcome }}"

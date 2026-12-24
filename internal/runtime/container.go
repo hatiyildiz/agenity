@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -29,12 +30,14 @@ func extractEnv(env []string, key string) string {
 // replyTime is how long a short command of podman or docker may take.
 var replyTime = time.Minute
 
-var errNoReply = errors.New("no answer within a minute")
+var errNoReply = errors.New("no answer in time")
 
 // inTime runs a short command and returns what it printed. Whoever waits for it
 // does not hang when podman or docker does.
-func inTime(command ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), replyTime)
+func inTime(command ...string) (string, error) { return runFor(replyTime, command...) }
+
+func runFor(limit time.Duration, command ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.WaitDelay = time.Second // what it started may hold the output open
@@ -182,6 +185,9 @@ type PodmanRuntime struct {
 	// shape so a forgotten configure doesn't silently break spawn.
 	instanceUUID string
 	stateDir     string // the daemon's state folder; see workspaceMountFlags
+
+	copying sync.Mutex // see copyImage
+	copied  string     // the ID of the image
 }
 
 // containerNamePrefix returns the per-instance prefix used for all
@@ -210,6 +216,58 @@ const agentImage = "chepherd-agent:latest"
 // open the folders that are mounted into it. The other way, new labels on those, would
 // change the person's own files. All else that shuts a container in stays.
 var noLabels = []string{"--security-opt", "label=disable"}
+
+// daemonUser is who runs the daemon. Only tests change it.
+var daemonUser = func() (uid, gid int) { return os.Getuid(), os.Getgid() }
+
+// asDaemon gives an agent in its container the number of the person who runs the daemon.
+// So what lies in its home and in a clone belongs to both: the daemon brings a new
+// briefing and a renewed sign-in there and finds the conversation, and the agent can work
+// in the person's own folder. Without it podman gives an agent a number that nobody else
+// has, and docker the one of the image's user, 1000. It is not for root, which an agent
+// never is, nor where the daemon runs beside the agents and has their number.
+func asDaemon(engine string) []string {
+	uid, gid := daemonUser()
+	if hostOS != "linux" || uid == 0 || besideAgents() {
+		return nil
+	}
+	as := []string{"--user", fmt.Sprintf("%d:%d", uid, gid)}
+	if engine == "podman" {
+		as = append(as, "--userns=keep-id") // with a number after it only since podman 4.3
+	}
+	return as
+}
+
+// copyTime is how long podman may take for copyImage. On a slow disk that is minutes.
+const copyTime = 15 * time.Minute
+
+// copyImage lets podman make the copy of the image that it needs for containers with
+// asDaemon, in which the files belong to the numbers there. podman does it by itself at the
+// first start with an image, once, and the terminal of that agent would stay empty
+// meanwhile, and several agents would each make one.
+func (r *PodmanRuntime) copyImage() error {
+	as := asDaemon("podman")
+	if as == nil {
+		return nil
+	}
+	r.copying.Lock()
+	defer r.copying.Unlock()
+	id, _ := inTime("podman", "image", "inspect", "--format", "{{.Id}}", agentImage) // it may be built anew meanwhile
+	if id != "" && id == r.copied {
+		return nil
+	}
+	say := time.AfterFunc(3*time.Second, func() {
+		fmt.Fprintln(os.Stderr, "[chepherd-spawn-pipeline] podman copies the image of the agents for your user, once for each image; the start of agents waits for it")
+	})
+	defer say.Stop()
+	name := "agenity-image-" + r.instanceUUID
+	if _, err := runFor(copyTime, append(append([]string{"podman", "create", "--replace", "--name", name}, as...), agentImage)...); err != nil {
+		return fmt.Errorf("podman could not copy the image of the agents for your user, for which the disk needs as much room as the image has: %w", err)
+	}
+	_, _ = inTime("podman", "rm", name)
+	r.copied = id
+	return nil
+}
 
 // podmanArgs returns the argv prefix for invoking the podman CLI from
 // inside the chepherd container. When the bind-mounted host socket is
@@ -276,8 +334,7 @@ func (r *PodmanRuntime) Available() error {
 // dir directly — credentials are delivered via /run/secrets bind-mount,
 // and the entrypoint script in the agent image links them into place.
 // The home dir is just persistent storage (projects/, session files,
-// claude-code's auto-save state). No chown hacks — Podman's `:U` mount
-// flag handles UID remapping into the container's user namespace.
+// claude-code's auto-save state). Whose it is: see asDaemon.
 func (r *PodmanRuntime) AgentHomeDir(agentName, stateDir string) (string, error) {
 	dir := filepath.Join(stateDir, "agents", agentName, "home")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -337,7 +394,7 @@ func (r *PodmanRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd 
 		"-v", hostHome+":/home/agent:rw,U",
 		"--workdir", cwd,
 	)
-	podArgs = append(append(podArgs, noLabels...), agentNetwork()...)
+	podArgs = append(append(append(podArgs, noLabels...), asDaemon("podman")...), agentNetwork()...)
 	for i, m := range mounts {
 		from, flags := toHostPath(m.From), ":"+m.Mode
 		if i == 0 && m.Mode != "ro" {
@@ -525,9 +582,6 @@ func (r *PodmanRuntime) ProbeContainerRunning(name string) (bool, string, error)
 
 // ─── Docker ──────────────────────────────────────────────────────────────────
 
-// daemonUser is who runs the daemon. Only tests change it.
-var daemonUser = func() (uid, gid int) { return os.Getuid(), os.Getgid() }
-
 type DockerRuntime struct {
 	instanceUUID string // see PodmanRuntime.instanceUUID
 }
@@ -591,8 +645,8 @@ func (r *DockerRuntime) ListAgentContainers() ([]string, error) {
 	return names, nil
 }
 func (r *DockerRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd string, mounts []Mount, argv []string, env []string) ([]string, []string) {
-	// Docker variant — same flags as Podman except no :U mount option
-	// (Docker handles UID remapping differently).
+	// Docker variant — same flags as Podman except no :U mount option,
+	// which it does not have.
 	dockerArgs := []string{
 		"docker", "run", "--interactive", "--tty", // #363: corpse persists
 		"--name", containerNamePrefix(r.instanceUUID) + agentName,
@@ -605,13 +659,7 @@ func (r *DockerRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd 
 		"-e", "COPILOT_AUTO_UPDATE=false", // #copilot self-update EACCES-derails the agent; disable it
 		"-e", "COPILOT_ALLOW_ALL=true", // #copilot folder-trust modal swallows the knock; this skips it (A/B-verified)
 	}
-	dockerArgs = append(append(dockerArgs, noLabels...), agentNetwork()...)
-	// The image's user has the number 1000. A person with another one owns the folders
-	// that are mounted, and docker does not change that. Root stays out of it: an agent
-	// is never root.
-	if uid, gid := daemonUser(); hostOS == "linux" && uid != 1000 && uid != 0 {
-		dockerArgs = append(dockerArgs, "--user", fmt.Sprintf("%d:%d", uid, gid))
-	}
+	dockerArgs = append(append(append(dockerArgs, noLabels...), asDaemon("docker")...), agentNetwork()...)
 	for _, m := range mounts {
 		dockerArgs = append(dockerArgs, "-v", m.From+":"+m.At+":"+m.Mode)
 	}

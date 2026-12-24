@@ -55,7 +55,7 @@ agenity run
 
 It prints the address of the dashboard and the file with the sign-in token. It stays in the foreground, and Ctrl-C ends it and its agents. A program that you build yourself contains the dashboard only with `go build -tags dashboard .`, after `npm ci && npm run build` in `web`; `agenity version` says whether it does.
 
-For agents in containers, build the image they run in, in a clone of this repository: with podman `make agent-image`, with Docker `docker build -t chepherd-agent:latest -f Dockerfile.agent .`. Then start Agenity again. Nothing has to be set for the agents to have Agenity's tools; `agenity doctor` checks whether they do. Where Docker is running and podman is not used, agents do not start without the image.
+For agents in containers, build the image they run in, in a clone of this repository: with podman `make agent-image`, with Docker `docker build -t chepherd-agent:latest -f Dockerfile.agent .`. Then start Agenity again. With podman the first agent takes about half a minute longer to start: podman makes a copy of the image for your user, which needs about 4 GB on the disk. Nothing has to be set for the agents to have Agenity's tools; `agenity doctor` checks whether they do. Where Docker is running and podman is not used, agents do not start without the image.
 
 Without either, agents run directly on your machine, with your files and your sign-in, and are not separated from each other. Gemini, Qwen, opencode and Copilot agents then get their instructions and tools through the settings files in your home; Agenity adds its settings to yours, and keeps a copy of a file it has to replace beside it, as `<file>.before-agenity-<number>`.
 

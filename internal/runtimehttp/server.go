@@ -3664,19 +3664,13 @@ func (s *Server) claudeLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	time.Sleep(150 * time.Millisecond)
 	_, _ = sess.Inject([]byte("\r"))
 
-	// Poll for the credentials. The agent home dir is bind-mounted with
-	// :U into a UID-remapped namespace, so chepherd (UID 1000 on host)
-	// can't read files claude-code (UID 1000 in container = host UID
-	// ~100999) writes inside that namespace. Use `podman exec` so the
-	// read runs INSIDE the container's namespace where the file is
-	// readable. The host path covers bare-exec, where no container exists,
-	// and :U remapping that didn't kick in.
+	// Poll for the credentials, with podman in the container too: elsewhere than on
+	// Linux its files can be closed for the person here.
 	containerName := agentContainerName(s.rt.InstanceUUID(), name)
 	deadline := time.Now().Add(40 * time.Second)
 	var data []byte
 	var lastErr string
 	for time.Now().Before(deadline) {
-		// First try `podman exec` — works regardless of UID remapping.
 		if !bare {
 			out, err := exec.Command("podman", "exec", containerName, "cat", "/home/agent/.claude/.credentials.json").Output()
 			if err == nil && accessToken(out) != "" {

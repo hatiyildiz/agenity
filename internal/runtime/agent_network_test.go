@@ -234,7 +234,7 @@ func TestWithoutTheAgentImageDockerSaysHowToBuildIt(t *testing.T) {
 func TestTheCheckOfTheTools(t *testing.T) {
 	for _, c := range []struct{ podman, docker, engine, says string }{
 		{"exit 1", "exit 1", "", ""},
-		{`[ "$1" = image ] || case "$*" in *" label=disable "*) echo 'the tools';; esac`, "exit 1", "podman", ""},
+		{`[ "$1" = image ] || case "$*" in *" label=disable "*" --userns=keep-id "*) echo 'the tools';; esac`, "exit 1", "podman", ""},
 		{"exit 1", "echo 'the tools'", "docker", ""},
 		{"exit 1", "echo something else", "docker", "something else"},
 		{`[ "$1" = image ] || { echo 'no route to host' >&2; exit 7; }`, "exit 1", "podman", "no route to host"},
@@ -277,25 +277,5 @@ func TestPodmanIsTakenOnlyWithAnImageOfItsOwn(t *testing.T) {
 		if got := DetectRuntime().Name(); got != c.want {
 			t.Errorf("podman has the image: %q, docker: %q: took %s, want %s", c.podman, c.docker, got, c.want)
 		}
-	}
-}
-
-// docker leaves the owner of a mounted folder as it is, and a person has not always the
-// number of the user in the image.
-func TestWithDockerAnAgentCanWriteWhatThePersonCan(t *testing.T) {
-	engines(t, "yes", "yes")
-	was := daemonUser
-	t.Cleanup(func() { daemonUser = was })
-	for uid, want := range map[int]string{1000: "", 0: "", 1001: " --user 1001:100 "} {
-		daemonUser = func() (int, int) { return uid, 100 }
-		args, _ := (&DockerRuntime{}).SpawnArgs("ann", t.TempDir(), "", "/work", nil, []string{"claude"}, nil)
-		if line := strings.Join(args, " "); !strings.Contains(line, want) || want == "" && strings.Contains(line, "--user") {
-			t.Errorf("for the user %d, want %q: %s", uid, want, line)
-		}
-	}
-	on(t, "darwin") // there docker hands on the files as those of whoever asks
-	daemonUser = func() (int, int) { return 501, 20 }
-	if args, _ := (&DockerRuntime{}).SpawnArgs("ann", t.TempDir(), "", "/work", nil, []string{"claude"}, nil); slices.Contains(args, "--user") {
-		t.Errorf("on a Mac: %q", args)
 	}
 }

@@ -23,6 +23,13 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
   - With SELinux, as on Fedora, an agent could not use what is mounted into its container. The containers of agents run without SELinux's labels now (`--security-opt label=disable`); your files keep theirs.
   - `CHEPHERD_CONTAINER_NETWORK` and `CHEPHERD_MCP_URL` mean what they did. If you set them only to get this to work, you can remove them.
   - When it cannot work, the start of an agent says what to do, and so does the terminal: when no socket can be made in the state folder, when Docker does not have the agent image, and when Docker runs without root (rootless), where an agent cannot write into its own home.
+- **With podman and Agenity directly on the machine, an agent got its briefing only at its first start.** It never learned of an agent that joined its team later, nor of a new role or new instructions after a restart. The settings of Gemini, Qwen, opencode and Copilot agents were not renewed either, nor was a Claude sign-in that was about to end, and the dashboard did not show the model. Podman had given the agent's home to a user of its own, and Agenity could not write there. Now an agent in a container has your user number (`id -u`).
+  - An agent can write in a folder of yours that you start it in. With podman it could only read there.
+  - Podman makes a copy of the agent image for your user when the first agent starts, once for each image. That takes about half a minute, longer on a slow disk, and as much room as the image has, about 4 GB.
+  - What agents of an earlier version left in the state folder belongs to you after the first start of this version.
+  - With `scripts/start.sh`, on a Mac, and with podman as root nothing changes.
+- With Docker, a Claude sign-in that was about to end was never renewed in a running agent, because Agenity asked podman to do it.
+- With Docker, when Agenity runs as root, no agent could write into its own home. The start of an agent says now what to do.
 - When only Docker had the agent image and podman was installed too, Agenity took podman, and no agent started. It takes Docker now.
 - The built-in sandbox of the launch page did not work after `agenity run` with podman or Docker. It is a plain Git repository there now, as without containers. With `scripts/start.sh` it stays on the Git server that Agenity brings.
 - With Docker, no agent started when your user does not have the number 1000 (`id -u`), because the agent could not write into its own home. It runs with your number now.

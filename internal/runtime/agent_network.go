@@ -91,8 +91,8 @@ func (r *Runtime) ShareTools(listen func(addr string) error) error {
 	if !r.bySocket() {
 		return nil
 	}
-	// The agents' user in the container is another one than the daemon's, so the file is
-	// open. The folder above the mounted one keeps the other users of the machine out.
+	// The agents' user in the container can be another one than the daemon's (asDaemon), so
+	// the file is open. The folder above the mounted one keeps the machine's others out.
 	closed := filepath.Join(r.stateDir, "tools")
 	mounted := filepath.Join(closed, "mounted")
 	err := os.MkdirAll(mounted, 0o755)
@@ -127,6 +127,9 @@ func (r *Runtime) canStart() error {
 		// There the person is root in the container and every other user a stranger.
 		if o, _ := inTime("docker", "info", "--format", "{{.SecurityOptions}}"); strings.Contains(o, "name=rootless") {
 			return errors.New("docker runs without root here, and then an agent cannot write into its own home: use podman, or the docker service of the system")
+		}
+		if uid, _ := daemonUser(); uid == 0 && hostOS == "linux" {
+			return errors.New("Agenity runs as root here, and then an agent, which is never root, cannot write into its own home with docker: start Agenity as a user who may use docker, or use podman")
 		}
 	}
 	return nil
@@ -272,10 +275,13 @@ func CheckTools(stateDir string) (engine string, err error) {
 
 	mounts, argv := r.withTools(nil, []string{"curl", "-sS", "--max-time", "10", strings.Replace(r.deriveAgentMCPURL(), "ws://", "http://", 1)})
 	command := []string{"docker"}
-	if cr.Name() == "podman" {
+	if podman, ok := cr.(*PodmanRuntime); ok {
 		command = podmanArgs()
+		if err := podman.copyImage(); err != nil {
+			return cr.Name(), err
+		}
 	}
-	command = append(append(append(command, "run", "--rm"), noLabels...), agentNetwork()...)
+	command = append(append(append(append(command, "run", "--rm"), noLabels...), asDaemon(cr.Name())...), agentNetwork()...)
 	for _, m := range mounts {
 		command = append(command, "-v", m.From+":"+m.At+":"+m.Mode)
 	}

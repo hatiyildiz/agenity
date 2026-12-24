@@ -8,10 +8,10 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 // CutUserPart takes the user part out of the address of a repository:
@@ -94,27 +94,41 @@ func WorkspaceDir(stateDir, address string) string {
 	return filepath.Join(stateDir, "workspaces", SanitizeID(address))
 }
 
-// CleanStateCommand runs CleanState as a program of its own. `run` sets it.
-var CleanStateCommand []string
+// takeBack gives the person what agents of an earlier version left in the state folder.
+// With podman they had a number then that nobody else has (see asDaemon), so the daemon
+// could not write there, nor read what claude-code closes. The folder itself comes last,
+// so what was broken off is done again.
+func (r *Runtime) takeBack() {
+	if r.containerRuntime.Name() != "podman" || asDaemon("podman") == nil {
+		return
+	}
+	person, _ := daemonUser()
+	var theirs []string
+	for _, those := range []string{"agents/*/home", "agents/*/secrets/*", "workspaces/*"} {
+		found, _ := fs.Glob(os.DirFS(r.stateDir), those)
+		for _, name := range found {
+			dir := filepath.Join(r.stateDir, name)
+			if is, err := os.Lstat(dir); err == nil && int(is.Sys().(*syscall.Stat_t).Uid) != person {
+				theirs = append(theirs, dir)
+			}
+		}
+	}
+	if len(theirs) == 0 {
+		return
+	}
+	// In podman's namespace the person is root, and the agents' numbers are there too.
+	if _, err := inTime(append([]string{"podman", "unshare", "chown", "-hR", "0:0"}, theirs...)...); err != nil {
+		fmt.Fprintf(os.Stderr, "runtime: agents of an earlier version left files here that are not yours, and `podman unshare chown -hR 0:0 %s` did not change that: %v\n", strings.Join(theirs, " "), err)
+	}
+}
 
 // cleanOldState runs CleanState when the daemon starts.
 func (r *Runtime) cleanOldState() {
 	err := CleanState(r.stateDir)
-	if errors.Is(err, fs.ErrPermission) && r.containerRuntime.Name() == "podman" && len(CleanStateCommand) > 0 {
-		// Clones that belong to the agents' user: do it as cleanupStaleSecretsDirs does.
-		args := append(append([]string{"unshare"}, CleanStateCommand...), r.stateDir)
-		var out []byte
-		if out, err = exec.Command("podman", args...).CombinedOutput(); err != nil {
-			err = fmt.Errorf("podman unshare: %w (%s)", err, strings.TrimSpace(string(out)))
-		}
-	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runtime: a password in the address of an old clone may still be in %s: %v\n", r.stateDir, err)
 	}
-	workspaces, how := filepath.Join(r.stateDir, "workspaces"), ""
-	if r.containerRuntime.Name() == "podman" {
-		how = " with `podman unshare rm -r <folder>`, because it belongs to the agents' user"
-	}
+	workspaces := filepath.Join(r.stateDir, "workspaces")
 	clones, _ := os.ReadDir(workspaces)
 	for _, e := range clones {
 		address, end := namedAfterPassword(filepath.Join(workspaces, e.Name()))
@@ -124,8 +138,8 @@ func (r *Runtime) cleanOldState() {
 		body := fmt.Sprintf("The folder of a clone of %s has the password of its address in its name; an earlier version named it so. "+
 			"The password stood there in clear, in the dashboard and in the log: replace it at the git server. "+
 			"An agent that is started again goes on in this folder. A new clone of the repository gets another one, so what is not pushed is only in the old one. "+
-			"Start an agent in it and let it push, for git in your own terminal gets no password there. Then delete it%s: it is in %s, and its name ends in %s.",
-			address, how, toHostPath(workspaces), end)
+			"Start an agent in it and let it push, for git in your own terminal gets no password there. Then delete it: it is in %s, and its name ends in %s.",
+			address, toHostPath(workspaces), end)
 		fmt.Fprintln(os.Stderr, "runtime: "+body)
 		r.RecordEvent(Event{Kind: "password_in_folder_name", Actor: "runtime", Body: body})
 	}
@@ -165,8 +179,8 @@ func namedAfterPassword(dir string) (address, end string) {
 // and in the session files. A folder keeps its name (see namedAfterPassword).
 //
 // It also opens each clone for reading, and closes the folder that they are in
-// for the other users of the machine. With podman a clone belongs to the agents'
-// user after the first start, and the daemon still reads its address and branch.
+// for the other users of the machine: the agents' user can be another one than the
+// daemon's (asDaemon), and each reads what the other made.
 func CleanState(stateDir string) error {
 	_, err := LoadGitProviders(stateDir)
 	errs := []error{err}

@@ -1,0 +1,48 @@
+# Not committed to the product. A second reading of the change of the base image.
+name: try-read-newer-base
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  real:
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {on: ubuntu-22.04, way: machine22}
+          - {on: ubuntu-24.04, way: details}
+          - {on: ubuntu-24.04, way: 'engine debian:12'}
+          - {on: ubuntu-24.04, way: 'engine debian:13'}
+          - {on: ubuntu-24.04, way: 'engine v4.1.1'}
+          - {on: ubuntu-24.04, way: 'engine v4.6.2'}
+          - {on: ubuntu-24.04-arm, way: arm}
+    name: ${{ matrix.way }}
+    env: {CHANGE: eb33f509a6d37c2d68dfb5c8731f2d00a63c151b, V099: e05c04c}
+    steps:
+      - name: Room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL; df -h / | tail -1
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - name: The source trees, with the dashboard, as a person has them after the README
+        run: |
+          git fetch -q https://github.com/agenity-org/agenity.git refs/tags/v0.9.9:refs/tags/v0.9.9 || true
+          git worktree add -q $HOME/new $CHANGE; git worktree add -q $HOME/old $V099
+          for t in $HOME/new $HOME/old $PWD; do (cd $t/web && npm ci --silent > /dev/null 2>&1 && npm run build > /dev/null 2>&1; ls dist | wc -l); done
+          podman --version
+      - name: The images
+        run: |
+          case "${{ matrix.way }}" in
+            machine22) podman build -q -t chepherd:latest -f $HOME/old/Containerfile $HOME/old
+              go build -tags dashboard -o $HOME/join-agenity .; (cd $HOME/new && go build -tags dashboard -o $HOME/new-agenity .) ;;
+            details) podman build -q -t chepherd:old -f $HOME/old/Containerfile $HOME/old; podman build -q -t chepherd:new -f $HOME/new/Containerfile $HOME/new ;;
+            *) podman build -q -t chepherd:latest -f $HOME/new/Containerfile $HOME/new ;;
+          esac
+          podman build -q -t chepherd-agent:latest -f Dockerfile.agent .
+          case "${{ matrix.way }}" in engine*) podman save -q -m -o $HOME/both.tar chepherd:latest chepherd-agent:latest; podman rmi -af > /dev/null ;; esac
+          podman images
+      - run: NEW=$HOME/new OLD=$HOME/old JOIN=$PWD NEW_PROGRAM=$HOME/new-agenity JOIN_PROGRAM=$HOME/join-agenity python3 .github/try/read.py ${{ matrix.way }}

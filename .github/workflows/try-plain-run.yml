@@ -1,0 +1,62 @@
+name: try-plain-run
+on: {push: {branches: ['try/plain-run-*']}}
+permissions: {contents: read}
+jobs:
+  all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - run: |
+          set +e
+          bad=0; say() { echo "RESULT $1: exit $2"; [ "$2" = 0 ] || bad=1; }
+          go mod tidy -diff > /dev/null; say "tidy" $?
+          go vet ./... ; say "vet" $?
+          GOOS=darwin go build ./... ; say "darwin" $?
+          gofmt -l internal/runtime/agent_network.go internal/runtime/agent_network_test.go internal/runtime/container.go internal/runtime/runtime.go internal/runtime/container_env_test.go internal/e2e/start_and_stop_scripts_test.go internal/e2e/tools_in_a_container_test.go internal/runtimehttp/local_sandbox.go internal/runtimehttp/local_sandbox_test.go cmd/with_tools_port.go cmd/run.go internal/runtime/same_user_test.go internal/runtime/repo_address.go internal/runtime/repo_address_test.go internal/runtime/desired.go internal/runtime/come_back_test.go internal/runtime/spawner.go internal/e2e/p0_428_t7_t8_lifecycle_events_test.go internal/runtime/take_back_linux_test.go cmd/take_back.go internal/runtime/sign_in_helper.go internal/runtimehttp/p1_682_embedded_sandbox_spawn_test.go internal/e2e/install_test.go | sed 's/^/RESULT not formatted: /'
+          for s in banned-vocab-212 check-stage4-model-ids test-agent-entrypoint test-agent-entrypoint-exec-bit check-grid-class-collision; do bash scripts/$s.sh > o.txt 2>&1; e=$?; say "scripts/$s.sh" $e; [ $e = 0 ] || tail -5 o.txt; done
+          python3 scripts/test_lean_coder.py > o.txt 2>&1; say "lean coder" $?
+          go test ./... -race -count=1 > all.txt 2>&1; e=$?; say "all tests with -race, ok $(grep -c '^ok' all.txt)" $e
+          grep -hE '^(FAIL|--- FAIL|    --- FAIL|panic|WARNING: DATA RACE)|_test.go:[0-9]+: ' all.txt | cut -c1-300 | sed 's/^/BAD /' | head -60
+          grep -nE -A25 '^(--- FAIL|WARNING: DATA RACE)' all.txt | grep -v eyJ | cut -c1-300 | head -200
+          exit $bad
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - run: |
+          set +e
+          go test -race -count=1 -v ./internal/persistence/... > pg.txt 2>&1; e=$?; echo "RESULT store: exit $e, passed $(grep -c -- '--- PASS' pg.txt), skipped $(grep -c -- '--- SKIP' pg.txt)"
+          grep -E -- '--- (FAIL|SKIP)' pg.txt | cut -c1-160 | sed 's/^/RESULT /'; exit $e
+  relay-and-page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: |
+          set +e; bad=0; say() { echo "RESULT $1: exit $2"; [ "$2" = 0 ] || bad=1; }
+          (cd relay && go vet ./... && go test ./... -race -count=1 > /dev/null 2>&1); say "relay" $?
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./... > v.txt 2>&1; say "govulncheck" $?; tail -5 v.txt
+          (cd web && npm ci --ignore-scripts > /dev/null 2>&1 && npm run build > /dev/null 2>&1); say "web build" $?
+          go run ./scripts/third-party-notices; say "notices" $?
+          go build -tags dashboard -o chepherd . ; say "program with dashboard" $?
+          go run ./scripts/third-party-notices -check chepherd; say "notices check" $?
+          exit $bad
+  counter-proofs:
+    strategy: {fail-fast: false, matrix: {part: [0, 1, 2, 3, 4]}}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - run: PART=${{ matrix.part }}/5 python3 .github/try/mut.py

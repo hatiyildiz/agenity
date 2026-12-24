@@ -1,0 +1,57 @@
+name: try-known
+on:
+  push:
+    branches: ['try/known-*']
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [Containerfile, Dockerfile.agent, Dockerfile.hub]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f ${{ matrix.file }} -t try:one --build-arg VERSION=try .
+      - run: |
+          docker run --rm --entrypoint sh try:one -c 'for p in chepherd agenity; do command -v $p && $p version; done; ls -l /app 2>/dev/null; true' || true
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: try:one
+          severity: 'HIGH,CRITICAL'
+          exit-code: '0'
+          ignore-unfixed: true
+          format: json
+          output: scan.json
+      - run: |
+          python3 - <<'PY'
+          import json
+          d=json.load(open('scan.json')); n=0
+          for r in d.get('Results',[]):
+              v=r.get('Vulnerabilities') or []
+              n+=len(v)
+              if v: print('RESULT',r['Target'][:90],r['Type'],len(v),sorted({x['PkgName']+' '+x['InstalledVersion'] for x in v})[:8])
+          print('RESULT ${{ matrix.file }}: known faults with a repair, high or critical:',n)
+          PY
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - run: cd web && npm ci --ignore-scripts && npm run build
+      - run: go run ./scripts/third-party-notices
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: latest
+          args: release --snapshot --clean --skip=publish
+      - run: |
+          for f in dist/*.tar.gz; do echo "RESULT $(basename $f) $(du -k $f | cut -f1) KB $(tar tzf $f | tr '\n' ' ')"; done
+          for b in $(find dist -type f -name chepherd); do echo "RESULT $b $(go version $b | sed 's/.*: //')"; done

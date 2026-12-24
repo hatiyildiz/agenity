@@ -208,6 +208,21 @@ func containerNamePrefix(uuid string) string {
 // locally then. See besideAgents. Only tests change it.
 var hostPodmanSocketPath = "/run/host-podman/podman.sock"
 
+// noHealthcheck keeps "(starting)" out of `podman ps`. The podman in our image sends an
+// empty health check to the one of the machine, and before 5.5 that one waits for it for
+// ever. Everywhere else the flag would do harm: 3.4 then says "(starting)", 5.7 "(reset)".
+func noHealthcheck() []string {
+	if !besideAgents() {
+		return nil
+	}
+	out, err := inTime(append(podmanArgs(), "version", "--format", "{{.Server.Version}}")...)
+	var major, minor int
+	if n, _ := fmt.Sscanf(out, "%d.%d", &major, &minor); err != nil || n < 2 || major > 5 || major == 5 && minor >= 5 {
+		return nil
+	}
+	return []string{"--no-healthcheck"}
+}
+
 // agentImage is what every container of an agent runs.
 const agentImage = "chepherd-agent:latest"
 
@@ -393,8 +408,12 @@ func (r *PodmanRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd 
 		// Per-agent persistent home (claude session files, config).
 		"-v", hostHome+":/home/agent:rw,U",
 		"--workdir", cwd,
+		// Session.Close ends this client with SIGTERM. podman would hand that on to the
+		// agent and stay, and an agent that ignores it would cost the 5 seconds of Close and
+		// then the 5 of StopContainer.
+		"--sig-proxy=false",
 	)
-	podArgs = append(append(append(podArgs, noLabels...), asDaemon("podman")...), agentNetwork()...)
+	podArgs = append(append(append(append(podArgs, noLabels...), asDaemon("podman")...), noHealthcheck()...), agentNetwork()...)
 	for i, m := range mounts {
 		from, flags := toHostPath(m.From), ":"+m.Mode
 		if i == 0 && m.Mode != "ro" {
@@ -604,7 +623,9 @@ func (r *DockerRuntime) StopContainer(name string) error {
 	full := containerNamePrefix(r.instanceUUID) + name
 	// #258 reopen + #272 — normalised `[chepherd-stop]` prefix.
 	fmt.Fprintf(os.Stderr, "[chepherd-stop] %s: DockerRuntime.StopContainer enter (full=%s)\n", name, full)
-	if stopOut, stopErr := exec.Command("docker", "stop", "--time", "5", full).CombinedOutput(); stopErr != nil {
+	// docker's client hands the SIGTERM of Session.Close on and stays, so the agent has had
+	// its 5 seconds. --sig-proxy=false would not make that client end.
+	if stopOut, stopErr := exec.Command("docker", "stop", "--time", "1", full).CombinedOutput(); stopErr != nil {
 		s := strings.ToLower(string(stopOut))
 		if !strings.Contains(s, "no such container") && !strings.Contains(s, "not found") {
 			fmt.Fprintf(os.Stderr, "[chepherd-stop] %s: docker stop FAILED: %v (%s)\n", name, stopErr, strings.TrimSpace(string(stopOut)))

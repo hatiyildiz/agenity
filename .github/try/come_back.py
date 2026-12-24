@@ -58,7 +58,7 @@ def write(path, v):
 
 class Image:
     """The image as the chart runs it: uid 1000, the volume, the sign-in on the volume. A new object is a new volume."""
-    def __init__(s, img='img', limits=('--cpus', '1', '--memory', '2g')):
+    def __init__(s, img='img', limits=('--cpus', os.environ.get('CPUS', '1'), '--memory', '2g')):
         s.vol, s.img, s.limits = f'{TOP}/vol-{uuid.uuid4().hex[:6]}', img, limits
         h = s.vol + '/claude-home'; s.work, s.folder = s.vol + '/workspaces/proof', '/var/chepherd/state/workspaces/proof'
         write(h + '/.claude.json', {'hasCompletedOnboarding': True, 'bypassPermissionsModeAccepted': True, 'autoPermissionsNotificationCount': 99})
@@ -241,7 +241,7 @@ def twenty():
     names = [f'w{i:02}' for i in range(20)]
     for n in names: start(n)
     out('twenty agents with 12 GiB', None, f'all run after {live(names, 240)} s'); time.sleep(20); D.remove()
-    D.limits = ('--cpus', '1', '--memory', '2g'); n = len(asked); slow = []; D.run(); up(); t = time.time(); most = 0
+    D.limits = ('--cpus', os.environ.get('CPUS', '1'), '--memory', '2g'); n = len(asked); slow = []; D.run(); up(); t = time.time(); most = 0
     while time.time() - t < 420:
         a = time.time()
         try: urllib.request.urlopen(API + '/healthz', timeout=20).read()

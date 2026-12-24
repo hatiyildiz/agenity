@@ -326,6 +326,11 @@ type Runtime struct {
 	// explicit override is set — replaces the hardcoded :9090 fallback.
 	mcpListenAddr string
 
+	// How agents in containers reach the tool server, see agent_network.go.
+	inVM     string   // nameInVM
+	toolsDir *os.File // the folder of the socket that is mounted into them
+	toolsErr error
+
 	// #270 — instanceUUID is the 8-char SHA256 fingerprint of the
 	// absolute state-dir path. Two chepherd binaries with distinct
 	// --state-dir flags get distinct UUIDs → distinct container-name
@@ -596,38 +601,25 @@ func (r *Runtime) SetMCPListenAddr(addr string) {
 //
 // Detection:
 //   - Agents without containers are child processes of the daemon, on a
-//     machine, in a container or in a Kubernetes Pod: use the address the
-//     daemon listens on, or 127.0.0.1 when it listens on all of them. The
-//     two names below exist only for agents in containers.
-//   - HOSTNAME == "chepherd": running inside the canonical 'chepherd'
-//     container (per scripts/start.sh + chepherd-net). Agents in
-//     chepherd-net resolve "chepherd" by container name → use
-//     "ws://chepherd:<port>/mcp/ws".
-//   - Otherwise (the daemon on the machine, its agents in containers): use
-//     "ws://host.containers.internal:<port>/mcp/ws" so agents
-//     (typically slirp4netns or bridge-net) reach the host backend
-//     via Podman/Docker's host-loopback DNS.
+//     machine, in a container or in a Kubernetes Pod, and agents beside the
+//     daemon's own container share its network: use the address the daemon
+//     listens on, or 127.0.0.1 when it listens on all of them.
+//   - The containers run in a virtual machine: use their name for this machine.
+//   - Otherwise 127.0.0.1 of the container, which WithToolsPort hands on.
 //
 // Port comes from r.mcpListenAddr (set via SetMCPListenAddr after
 // MCP boot). Falls back to 9090 only when mcpListenAddr is unset
 // (legacy / test-mode pre-SetMCPListenAddr).
 func (r *Runtime) deriveAgentMCPURL() string {
 	port := mcpPortFromListenAddr(r.mcpListenAddr)
-	if r.containerRuntime != nil && r.containerRuntime.Name() == "bare" {
+	if r.sharedHome() || besideAgents() {
 		host, _, _ := net.SplitHostPort(r.mcpListenAddr)
 		if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
 			host = "127.0.0.1"
 		}
 		return "ws://" + net.JoinHostPort(host, port) + "/mcp/ws"
 	}
-	hostname := os.Getenv("HOSTNAME")
-	if hostname == "chepherd" {
-		// In-container deploy: agents resolve via chepherd-net DNS.
-		return fmt.Sprintf("ws://chepherd:%s/mcp/ws", port)
-	}
-	// Host-direct (or any non-canonical hostname): route through
-	// host-loopback DNS that Podman/Docker exposes to containers.
-	return fmt.Sprintf("ws://host.containers.internal:%s/mcp/ws", port)
+	return fmt.Sprintf("ws://%s:%s/mcp/ws", cmp.Or(r.inVM, "127.0.0.1"), port)
 }
 
 // mcpPortFromListenAddr extracts the port from a host:port string.
@@ -1080,6 +1072,7 @@ func NewIn(name, stateDir string, store persistence.Store) (*Runtime, error) {
 		agentRegistry:    agentStore,
 		sessionToAgent:   make(map[string]uuid.UUID),
 		instanceUUID:     instUUID,
+		inVM:             nameInVM(cr),
 		peers:            NewPeerRegistry(),
 		// #744 — daemon cred-refresher cadence. Production defaults; tests
 		// overwrite directly (same package) for fast ticks.
@@ -1255,6 +1248,9 @@ func (r *Runtime) Spawn(spec SpawnSpec) (*SessionInfo, *session.Session, error) 
 	}
 	if err := r.settleFolder(&spec); err != nil {
 		return nil, nil, fmt.Errorf("runtime.Spawn: %w: %w", ErrFolder, err)
+	}
+	if err := r.canStart(); err != nil {
+		return nil, nil, fmt.Errorf("runtime.Spawn: %w", err)
 	}
 
 	d, err := r.reserve(spec)
@@ -1449,6 +1445,7 @@ func (r *Runtime) Spawn(spec SpawnSpec) (*SessionInfo, *session.Session, error) 
 	if err != nil {
 		return nil, nil, fmt.Errorf("runtime.Spawn: %w", err)
 	}
+	mounts, argv = r.withTools(mounts, argv)
 	artifact, err := r.spawner.Spawn(context.Background(), SpawnRequest{
 		Name:         spec.Name,
 		AgentHomeDir: agentHomeDir,
@@ -3177,10 +3174,7 @@ func (r *Runtime) writeMCPConfig(sessionName, cwd string) ([]string, string, err
 	// Use the absolute path of the currently-running chepherd binary so
 	// the MCP-bridge subprocess matches the running runtime regardless
 	// of PATH or install name.
-	chepBin, _ := os.Executable()
-	if chepBin == "" {
-		chepBin = "chepherd"
-	}
+	chepBin := r.agentsProgram()
 	// Pass CHEPHERD_TOKEN + CHEPHERD_AGENT_NAME explicitly in the env
 	// block so claude-code's MCP spawner doesn't drop them. Empty env: {}
 	// caused "1 MCP server failed" because the bridge couldn't auth.
@@ -3367,10 +3361,7 @@ func (r *Runtime) writeFlavorMCPConfig(spec SpawnSpec, agentHomeDir string) {
 	if mcpURL == "" {
 		mcpURL = r.deriveAgentMCPURL()
 	}
-	chepBin, _ := os.Executable()
-	if chepBin == "" {
-		chepBin = "chepherd"
-	}
+	chepBin := r.agentsProgram()
 	stdioArgs := []string{"mcp", "--url", mcpURL}
 	token := r.chepherdMCPToken()
 	headers := map[string]any{"X-Chepherd-Agent": spec.Name}

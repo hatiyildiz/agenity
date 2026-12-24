@@ -15,6 +15,9 @@
 package runtime
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -151,5 +154,24 @@ func TestReapOrphanContainersNoCrashOnEmpty(t *testing.T) {
 	rt := newTestRuntime(t, fcr)
 	if got := rt.ReapOrphanContainers(); got != 0 {
 		t.Errorf("expected 0 reaped on empty, got %d", got)
+	}
+}
+
+// Over the socket of the machine the client must end on SIGTERM and leave the agent to
+// StopContainer. A client on the machine itself hands the signal on, as it always did.
+func TestSpawnArgs_ClientOverTheSocketKeepsSignals(t *testing.T) {
+	was := hostPodmanSocketPath
+	t.Cleanup(func() { hostPodmanSocketPath = was })
+	socket := filepath.Join(t.TempDir(), "podman.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{socket: true, socket + ".none": false} {
+		hostPodmanSocketPath = path
+		argv, _ := (&PodmanRuntime{}).SpawnArgs("ann", "/h", "", "/w", nil, []string{"agent", "--sig"}, nil)
+		flag, image := slices.Index(argv, "--sig-proxy=false"), slices.Index(argv, "agent")
+		if got := flag > 0 && flag < image; got != want {
+			t.Errorf("socket there %v: --sig-proxy=false before the agent's command = %v\n%q", want, got, argv)
+		}
 	}
 }

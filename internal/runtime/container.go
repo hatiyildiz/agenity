@@ -338,6 +338,12 @@ func (r *PodmanRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd 
 		"--workdir", cwd,
 	)
 	podArgs = append(append(podArgs, noLabels...), agentNetwork()...)
+	if len(podmanArgs()) > 1 {
+		// Session.Close ends this client with SIGTERM. Over the socket, podman 4 and newer
+		// hands that on to the agent and stays. An agent that ignores it then costs the 5
+		// seconds of Close and the 5 of StopContainer, more than Shutdown waits for all.
+		podArgs = append(podArgs, "--sig-proxy=false")
+	}
 	for i, m := range mounts {
 		from, flags := toHostPath(m.From), ":"+m.Mode
 		if i == 0 && m.Mode != "ro" {

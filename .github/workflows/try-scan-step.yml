@@ -1,0 +1,41 @@
+# Not committed to the product. The scanner step of release-images.yml, v7, in the cases that the summary after it knows.
+name: try-scan-step
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  private:
+    # an image by tag and digest in a registry that asks for a sign-in, signed in as release-images.yml does
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: A registry that asks for a sign-in
+        run: |
+          mkdir -p auth && docker run --rm --entrypoint htpasswd httpd:2 -Bbn someone made-up > auth/htpasswd
+          docker run -d -p 5000:5000 -v $PWD/auth:/auth -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=x -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2
+          printf '[[registry]]\nlocation = "localhost:5000"\ninsecure = true\n' | sudo tee /etc/containers/registries.conf.d/here.conf
+          sleep 3; docker pull -q alpine:3.15.0; podman pull -q docker.io/library/alpine:3.15.0
+      - uses: redhat-actions/podman-login@v1
+        with: {registry: 'localhost:5000', username: someone, password: made-up}
+      - id: push
+        run: |
+          podman tag docker.io/library/alpine:3.15.0 localhost:5000/a/b:latest; podman push -q --digestfile d localhost:5000/a/b:latest; echo "digest=$(cat d)" >> $GITHUB_OUTPUT
+          docker rmi -f alpine:3.15.0 > /dev/null; curl -s -o /dev/null -w 'RESULT without a sign-in the registry says %{http_code}\n' http://localhost:5000/v2/a/b/manifests/latest
+      - {id: v5, continue-on-error: true, uses: anchore/scan-action@v5, with: {image: 'localhost:5000/a/b:latest@${{ steps.push.outputs.digest }}', severity-cutoff: high, fail-build: true, only-fixed: true, output-format: table}}
+      - {id: v7, continue-on-error: true, uses: anchore/scan-action@v7, with: {image: 'localhost:5000/a/b:latest@${{ steps.push.outputs.digest }}', severity-cutoff: high, fail-build: true, only-fixed: true, output-format: table}}
+      - run: echo "RESULT signed in, an image with faults -- v5 ${{ steps.v5.outcome }}, v7 ${{ steps.v7.outcome }}"
+      - run: docker rmi -f $(docker images -q) > /dev/null 2>&1; rm -f ~/.docker/config.json $REGISTRY_AUTH_FILE; podman rmi -af > /dev/null; true
+      - {id: out, continue-on-error: true, uses: anchore/scan-action@v7, with: {image: 'localhost:5000/a/b:latest@${{ steps.push.outputs.digest }}', severity-cutoff: high, fail-build: true, only-fixed: true, output-format: table}}
+      - run: echo "RESULT not signed in -- v7 ${{ steps.out.outcome }}"
+  list:
+    # the list of faults cannot be fetched; it is too old; the image is not there
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - {id: down, continue-on-error: true, uses: anchore/scan-action@v7, env: {GRYPE_DB_UPDATE_URL: 'http://127.0.0.1:9/databases'}, with: {image: 'cgr.dev/chainguard/static:latest', severity-cutoff: high, fail-build: true, only-fixed: true, output-format: table}}
+      - run: echo "RESULT the list cannot be fetched, a clean image -- v7 ${{ steps.down.outcome }}"
+      - {id: none, continue-on-error: true, uses: anchore/scan-action@v7, with: {image: 'ghcr.io/hatiyildiz/not-there:latest', severity-cutoff: high, fail-build: true, only-fixed: true, output-format: table}}
+      - run: echo "RESULT the image is not there -- v7 ${{ steps.none.outcome }}"
+      - {id: low, continue-on-error: true, uses: anchore/scan-action@v7, with: {image: 'alpine:3.15.0', severity-cutoff: high, fail-build: true, only-fixed: true, output-format: table}}
+      - run: echo "RESULT an image with faults -- v7 ${{ steps.low.outcome }}"; df -h / | tail -1
+      - {id: old, continue-on-error: true, uses: anchore/scan-action@v7, env: {GRYPE_DB_MAX_ALLOWED_BUILT_AGE: '1s', GRYPE_DB_AUTO_UPDATE: 'false'}, with: {image: 'cgr.dev/chainguard/static:latest', severity-cutoff: high, fail-build: true, only-fixed: true, output-format: table}}
+      - run: echo "RESULT the list is older than allowed, a clean image -- v7 ${{ steps.old.outcome }}"

@@ -16,15 +16,17 @@ mounts = {'file': ['-v', h + '/.claude:/home/node/.claude', '-v', h + '/.claude.
 r = sh('docker', 'run', '-d', '--name', 'c-' + way, '--init', '-u', '1000:1000', '-e', 'HOME=/home/node', '-e', 'ANTHROPIC_BASE_URL=http://127.0.0.1:9', '-e', 'DISABLE_AUTOUPDATER=1', *mounts, '-v', top + '/work:/work', '-w', '/work', 'one', 'sleep', 'infinity')
 if r.returncode: sys.exit(r.stderr)
 if way == 'link': print(sh('docker', 'exec', 'c-link', 'ln', '-s', '/vol/.claude.json', '/home/node/.claude.json').stderr)
-broken = stopped = 0; why = ''
+broken = stopped = ready = 0; why = ''
 for n in range(ROUNDS):
-    ps = [subprocess.Popen(['docker', 'exec', 'c-' + way, 'script', '-qec', 'timeout -s KILL 6 claude --dangerously-skip-permissions', '/dev/null'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _ in range(AGENTS)]
+    ps = [subprocess.Popen(['docker', 'exec', 'c-' + way, 'sh', '-c', 'sleep 9 | script -qec "timeout -s KILL 7 claude --dangerously-skip-permissions" /dev/null'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT) for _ in range(AGENTS)]
     said = [p.communicate()[0].decode(errors='replace') for p in ps]
     stopped += sum('onfiguration' in s and 'invalid' in s for s in said)
+    ready += sum('permissions' in s and 'nfiguration' not in s for s in said)
     raw = sh('sudo', 'cat', h + '/.claude.json').stdout
     try: json.loads(raw)
     except ValueError as e:
         broken += 1; why = why or f'round {n + 1}: {e}; {len(raw)} characters, ends {raw[-60:]!r}'
         json.dump(first, open('/tmp/again.json', 'w')); sh('sudo', 'cp', '/tmp/again.json', h + '/.claude.json'); sh('sudo', 'chown', '1000:1000', h + '/.claude.json')
-print(f'RESULT {version} {way:6}: after {ROUNDS} rounds of {AGENTS} at the same time the file was broken {broken} times, {stopped} of {ROUNDS * AGENTS} starts stopped at it. {why}')
+print(f'RESULT {version} {way:6}: after {ROUNDS} rounds of {AGENTS} at the same time the file was broken {broken} times, {stopped} of {ROUNDS * AGENTS} starts stopped at it, {ready} came to the prompt; the file now has {len(raw)} characters. {why}')
+print('one screen:', repr(said[0][-300:]))
 print('RESULT', way, 'is it a link still:', sh('docker', 'exec', 'c-' + way, 'ls', '-la', '/home/node/.claude.json').stdout.strip())

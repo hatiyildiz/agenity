@@ -1,0 +1,39 @@
+# Not committed to the product. Does the briefing of an agent in a container follow a change, with `agenity run` and with scripts/start.sh?
+name: try-briefing
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  briefing:
+    strategy: {fail-fast: false, matrix: {on: [ubuntu-22.04, ubuntu-24.04], way: [run, image]}}
+    name: briefing, ${{ matrix.on }}, ${{ matrix.way }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - run: |
+          mkdir -p web/dist
+          if [ "${{ matrix.way }}" = run ]; then go build -o $HOME/agenity .
+          elif [ "${{ matrix.on }}" = ubuntu-22.04 ]; then git worktree add -q $HOME/old e05c04c; podman build -q -t chepherd:latest -f $HOME/old/Containerfile $HOME/old | tail -1
+          else podman build -q -t chepherd:latest -f Containerfile . | tail -1; fi
+          podman build -q -t chepherd-agent:latest -f Dockerfile.agent . | tail -1; podman --version
+      - name: Look
+        run: |
+          cat > .github/try/b.py <<'END'
+          import os, re, sys, time
+          src = open('.github/try/read.py').read().rsplit("{'machine22'", 1)[0]; sys.path.insert(0, '.github/try'); __file__ = os.path.abspath('.github/try/read.py'); exec(src)
+          H = HOME; way, on = sys.argv[1:3]; folder(H); S = f'{H}/.local/state/chepherd'; repo = f'{H}/repos/proof' if way == 'run' else '/home/chepherd/repos/proof'; tag = f'{on} {way}'
+          if way == 'run':
+              subprocess.Popen([f'{H}/agenity', 'run', '--listen', '127.0.0.1:8083', '--cwd', f'{H}/repos', '--state-dir', S], stdout=open(f'{H}/log', 'w'), stderr=subprocess.STDOUT, cwd=f'{H}/repos', stdin=subprocess.DEVNULL); a = Agenity(); say(tag + ': answers', a.up()); a.token = open(f'{S}/auth.printed').read().strip()
+          else: c, r = sh('bash', 'scripts/start.sh', cwd=f'{H}/old' if os.path.isdir(f'{H}/old') else '.'); a = Agenity(); say(tag + ': answers', f'{a.up()} {c}'); a.sign_in()
+          log = lambda: open(f'{H}/log').read() if way == 'run' else sh('podman', 'logs', 'chepherd')[1]
+          def brief(when):
+              c, r = sh('podman', 'exec', a.box('ben').split()[0], 'cat', '/home/agent/.claude/CLAUDE.md'); say(f'{tag}: {when}: the briefing of ben', f'exit {c}, {len(r)} characters, names cat: {bool(re.search(r"(?m)^.*\bcat\b.*$", r))}, says shepherd: {"shepherd" in r.lower()}, role lines: {re.findall(r"(?im)^.*role.*$", r)[:2]}')
+          a.start('ben', repo, 'claude-code'); wait(40, lambda: ' Up' in a.box('ben')); time.sleep(6); brief('alone')
+          a.start('cat', repo); wait(40, lambda: ' Up' in a.box('cat')); time.sleep(8); brief('after cat came')
+          say(f'{tag}: ben restarted', a.api('POST', '/api/v1/sessions/ben/restart')[0]); time.sleep(3); wait(40, lambda: ' Up' in a.box('ben')); time.sleep(6); brief('after a restart')
+          say(tag + ': the log', '\n'.join(l[:200] for l in log().split('\n') if 'briefing]' in l), 2500); say(tag + ': owner of the home', sh('bash', '-c', f'ls -ldn {S}/agent*/* {S}/agent*/*/.claude 2>&1 | head -6')[1])
+          END
+          python3 .github/try/b.py ${{ matrix.way }} ${{ matrix.on }}

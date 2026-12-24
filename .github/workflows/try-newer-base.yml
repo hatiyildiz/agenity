@@ -1,0 +1,18 @@
+# Not committed to the product. Can the user chepherd of the image use podman, where the numbers of /etc/subuid exist?
+name: try-newer-base
+on: {push: {branches: ['try/newer-base*']}}
+permissions: {contents: read}
+jobs:
+  unshare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          docker build -q -t new -f Containerfile .
+          git worktree add -q $HOME/old e05c04c; docker build -q -t old -f $HOME/old/Containerfile $HOME/old
+          for i in old new; do
+            echo "RESULT $i: $(docker run --rm --privileged --user chepherd --entrypoint podman $i unshare cat /proc/self/uid_map 2>&1 | tr -s ' \n' ' ')"
+            echo "RESULT $i, newuidmap: $(docker run --rm --entrypoint sh $i -c 'ls -l $(command -v newuidmap); cat /etc/subuid' 2>&1 | tr '\n' ' ')"
+          done

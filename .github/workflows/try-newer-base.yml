@@ -1,0 +1,53 @@
+# Not committed to the product. What changed after the first reading, used as people use it.
+name: try-newer-base
+on: {push: {branches: ['try/newer-base*']}}
+permissions: {contents: read}
+env:
+  OLD_REF: e05c04c  # v0.9.9
+jobs:
+  real:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {on: ubuntu-22.04, way: machine}
+          - {on: ubuntu-24.04, way: machine}
+          - {on: ubuntu-latest, way: machine}
+    name: ${{ matrix.way }} on ${{ matrix.on }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    steps:
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - name: Both source trees and the program
+        run: |
+          git worktree add -q $HOME/old $OLD_REF
+          for t in $HOME/old $PWD; do (cd $t/web && npm ci --silent > /dev/null 2>&1 && npm run build > /dev/null 2>&1; ls dist | wc -l); done
+          mkdir -p $HOME/.local/bin $HOME/no-systemd; echo "$HOME/.local/bin" >> $GITHUB_PATH
+          printf '#!/bin/sh\nexit 1\n' > $HOME/no-systemd/systemctl; chmod +x $HOME/no-systemd/systemctl
+          go build -tags dashboard -o $HOME/.local/bin/agenity .; $HOME/.local/bin/agenity version | tail -1
+      - name: The images of 0.9.9, and one whose programs do not run (played)
+        if: matrix.way != 'docker'
+        run: |
+          podman build -q -t chepherd:old -f $HOME/old/Containerfile $HOME/old
+          printf 'FROM localhost/chepherd:old\nRUN printf "%%s\\\\n" "#!/bin/sh" "echo Fatal glibc error: CPU does not support x86-64-v2 >&2; exit 127" > /usr/local/bin/chepherd\n' > $HOME/played; cat $HOME/played
+          podman build -q -t localhost/played:1 -f $HOME/played $HOME/no-systemd
+      - name: The agent image of 0.9.9, as a person has it before the update
+        if: matrix.way == 'machine'
+        run: podman build -q -t chepherd-agent:latest -f $HOME/old/Dockerfile.agent $HOME/old
+      - name: The new images
+        run: |
+          case "${{ matrix.way }} ${{ matrix.on }}" in
+            "machine ubuntu-22.04") podman build -q --pull --no-cache -t chepherd:new -f Containerfile . ;;
+            nested*) podman build -q -t chepherd:new -f Containerfile .; podman build -q -t chepherd-agent:latest -f Dockerfile.agent . ;;
+            docker*) docker build -q -t chepherd-agent:latest -f Dockerfile.agent .; sudo mv $(command -v podman) /usr/local/lib/podman-away ;;
+          esac
+      - run: OLD=$HOME/old NEW=$PWD python3 .github/try/trial.py ${{ matrix.way }}
+      - if: failure()
+        run: tail -n 80 $HOME/run-*.log; podman logs --tail 60 chepherd
+

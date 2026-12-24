@@ -1,6 +1,6 @@
-# The platform's recipe with its change for 0.9.9, and the platform's own checks of the image. Publishes nothing.
+# The platform's recipe with its change for 0.10.0, and the platform's own checks of the image. Publishes nothing.
 name: try-platform-image
-on: {push: {branches: [try/platform-image-2]}}
+on: {push: {branches: [try/platform-image-3]}}
 permissions: {contents: read}
 jobs:
   image:
@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
-        with: {repository: openova-io/openova, ref: c5daba632f58791b2e90cb08c06ad9eed02b5629, path: openova}
+        with: {repository: openova-io/openova, ref: fedf8d22e8f5234861899c49edef0424c822ec0e, path: openova}
       - run: |
           docker build -q -f .github/try/Containerfile.platform --build-arg VERSION=0.9.17 --build-arg COMMIT=trial -t img openova
           docker run --rm --entrypoint sh img -c 'set -e; node --version; /usr/bin/claude --version; chepherd version; ls -la /app
@@ -18,3 +18,5 @@ jobs:
           grep -q '^all ok$' out.txt
           docker create --name c img > /dev/null; docker cp c:/usr/local/bin/chepherd chepherd; docker cp c:/usr/local/bin/openova-mcp openova-mcp
           go version chepherd openova-mcp | sed 's/^/RESULT /'
+          docker run -d --name w -e CHEPHERD_AUTH_MODE=none img > /dev/null; sleep 8; docker logs w 2>&1 | tail -15
+          docker exec w curl -sf http://127.0.0.1:8080/healthz | sed 's/^/RESULT healthz /'; docker exec w agenity version | sed 's/^/RESULT agenity /'

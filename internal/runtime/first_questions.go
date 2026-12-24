@@ -46,6 +46,7 @@ type terminal interface {
 	RingSnapshot() []byte
 	Rows() int
 	Inject([]byte) (int, error)
+	LastOperatorWrite() time.Time
 	Done() <-chan struct{}
 }
 
@@ -90,11 +91,14 @@ func afterStart(sess *session.Session, text string, send func() error) error {
 		return send()
 	}
 	go func() {
-		if !AnswerFirstQuestions(sess) || send() != nil {
+		ready, since := AnswerFirstQuestions(sess), time.Now()
+		if !ready || send() != nil {
 			fmt.Fprintf(os.Stderr, "[agenity-first-questions] %s: the agent has ended before it took messages; one for it was not sent\n", sess.ID)
 			return
 		}
-		enterAgain(sess, sess.ID, text)
+		if enterAgain(sess, text, since) {
+			fmt.Fprintf(os.Stderr, "[agenity-first-questions] %s: a message may still stand in the input of claude-code; look at the terminal of this agent, and press Enter there if it does\n", sess.ID)
+		}
 	}()
 	return nil
 }
@@ -102,25 +106,26 @@ func afterStart(sess *session.Session, text string, send func() error) error {
 // enterAgain presses Enter while text still stands in the input of claude-code. As
 // long as it is busy with its start it takes a text and the Enter behind it for
 // one, and that Enter only makes a new line. It presses nothing when the input
-// has another text, or when a question is open.
-func enterAgain(t terminal, name, text string) {
+// has another text, or when a question is open, and stops when a person has typed
+// after since: what stands there may be theirs, or they stopped the agent. It says
+// whether the text may still stand there at the end.
+func enterAgain(t terminal, text string, since time.Time) (stays bool) {
 	for looks := 0; ; looks++ {
 		select {
 		case <-t.Done():
-			return
+			return false
 		case <-time.After(enterPause):
 		}
-		if !inInput(t, text) {
-			if looks == enterLooks {
-				return
-			}
-			continue // sent, or not drawn yet
+		stands, seen := inInput(t, text)
+		if t.LastOperatorWrite().After(since) { // asked after the look, which takes time
+			return false
 		}
 		if looks == enterLooks {
-			fmt.Fprintf(os.Stderr, "[agenity-first-questions] %s: a message still stands in the input of claude-code; press Enter in the terminal of this agent\n", name)
-			return
+			return stands || !seen
 		}
-		_, _ = t.Inject([]byte("\r"))
+		if stands { // if not, it was sent, or is not drawn yet
+			_, _ = t.Inject([]byte("\r"))
+		}
 	}
 }
 
@@ -249,25 +254,26 @@ func look(t terminal) (q *firstQuestion, options []string, marked int, ready boo
 	return &firstQuestion{asks: strings.Join(options, "\n")}, options, at - from, false
 }
 
-// inInput says whether text stands in the input of claude-code. The input is what
-// follows the last mark, between two rules. It breaks lines where it likes, and a
-// long text stands there as "[Pasted text #1]".
-func inInput(t terminal, text string) bool {
+// inInput says whether text stands in the input of claude-code, and whether that is
+// seen at all: a text of many lines scrolls in it. The input is what follows the
+// last mark, between two rules. It breaks lines where it likes, and a long text
+// stands there as "[Pasted text #1]".
+func inInput(t terminal, text string) (stands, seen bool) {
 	lines := screen(t.RingSnapshot(), t.Rows())
 	at := len(lines) - 1
 	for at > 0 && !strings.HasPrefix(lines[at], "❯") {
 		at--
 	}
 	if at < 1 || !isRule(lines[at-1]) {
-		return false
+		return false, false
 	}
 	end := slices.IndexFunc(lines[at:], isRule)
 	if end < 0 {
-		return false
+		return false, false
 	}
 	squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
 	in, begin := squeeze(strings.Join(lines[at:at+end], " ")), squeeze(text)
-	return strings.Contains(in, begin[:min(len(begin), 40)]) || len(text) > 500 && strings.Contains(in, "[Pastedtext#")
+	return strings.Contains(in, begin[:min(len(begin), 40)]) || len(text) > 500 && strings.Contains(in, "[Pastedtext#"), true
 }
 
 func isRule(line string) bool { return strings.HasPrefix(line, "─") }

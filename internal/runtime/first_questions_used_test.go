@@ -14,7 +14,8 @@ import (
 )
 
 // printsRecorded puts a claude-code into the PATH that prints a recording, each
-// step after as many keys as were pressed for it, and then does what end says.
+// step after as many keys as were pressed for it, and then does what end says. In
+// place of the recorded number of a message it prints the one that it got.
 // It starts slowly. It notes every key, and its terminal.
 func printsRecorded(t *testing.T, steps []step, end string) (keys func() string, terminal func() string) {
 	t.Helper()
@@ -28,7 +29,7 @@ func printsRecorded(t *testing.T, steps []step, end string) (keys func() string,
 			script += fmt.Sprintf("dd bs=1 count=%d >> keys 2>/dev/null\n", n)
 		}
 		write(t, filepath.Join(dir, fmt.Sprint(i)), s[1])
-		script += fmt.Sprintf("cat %d\n", i)
+		script += fmt.Sprintf(`sed "s/01a2a6a7-7b95-7edc-816f-b80cf7237469/$(sed -n 's/.*taskID=\([^ ]*\) .*/\1/p' keys)/g" %d`+"\n", i)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script+end+"\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -95,21 +96,57 @@ func TestAnAgentThatNobodyWritesTo(t *testing.T) {
 
 // The first Enter of a message only made a new line in the input.
 func TestAMessageThatWaitedIsSent(t *testing.T) {
+	for recording, send := range map[string]func(r *Runtime) error{
+		"typed-first": func(r *Runtime) error { return r.PokePrompt("ann", "first") },
+		"typed-with-enter": func(r *Runtime) error {
+			_, err := NewA2ADeliverer(r).Deliver(context.Background(), a2a.Message{
+				ContextID: "ann", From: "bob", Role: "user", Kind: "message", Parts: []a2a.Part{{Kind: "text", Text: "x"}},
+			})
+			return err
+		},
+	} {
+		t.Run(recording, func(t *testing.T) {
+			r, _ := sharedHomeRuntime(t)
+			steps := recorded(t, "2.1.357", recording)
+			keys, _ := printsRecorded(t, steps, "cat >> keys")
+			if _, _, err := r.Spawn(SpawnSpec{Name: "ann", AgentSlug: "claude-code", ClaudeTokenID: noAccount, Cwd: t.TempDir()}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = r.Stop("ann") })
+			if err := send(r); err != nil {
+				t.Fatal(err)
+			}
+			want := len(steps[1][0] + enter) // a message of an agent has a new number each time
+			for end := time.Now().Add(20 * time.Second); len(keys()) < want && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			}
+			if got := keys(); len(got) != want || !strings.HasSuffix(got, enter+enter) {
+				t.Errorf("the agent got %q, want %q and one more Enter", got, steps[1][0])
+			}
+		})
+	}
+}
+
+// A person types right behind the message, before Agenity looks at the input.
+func TestNoEnterForWhatAPersonTypes(t *testing.T) {
 	r, _ := sharedHomeRuntime(t)
 	steps := recorded(t, "2.1.357", "typed-first")
 	keys, _ := printsRecorded(t, steps, "cat >> keys")
-	if _, _, err := r.Spawn(SpawnSpec{Name: "ann", AgentSlug: "claude-code", ClaudeTokenID: noAccount, Cwd: t.TempDir()}); err != nil {
+	_, sess, err := r.Spawn(SpawnSpec{Name: "ann", AgentSlug: "claude-code", ClaudeTokenID: noAccount, Cwd: t.TempDir()})
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.Stop("ann") })
-	if err := r.PokePrompt("ann", "first"); err != nil {
-		t.Fatal(err)
+	_ = afterStart(sess, steps[1][0], func() error {
+		_, _ = sess.Inject([]byte(steps[1][0]))
+		_, err := sess.Write([]byte("do not"))
+		return err
+	})
+	want := steps[1][0] + "do not"
+	for end := time.Now().Add(20 * time.Second); len(keys()) < len(want) && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 	}
-	want := steps[1][0] + enter
-	for end := time.Now().Add(20 * time.Second); keys() != want && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-	}
+	time.Sleep(3 * enterPause)
 	if keys() != want {
-		t.Errorf("the agent got %q, want %q", keys(), want)
+		t.Errorf("the agent got %q, want %q and no Enter", keys(), want)
 	}
 }
 

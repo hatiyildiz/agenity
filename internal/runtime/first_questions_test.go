@@ -50,8 +50,9 @@ type replay struct {
 	rows    int
 	pressed []string
 	start   time.Time
-	due     time.Time // when the next screen is drawn
-	hears   time.Time // from when on it hears keys
+	due     time.Time     // when the next screen is drawn
+	hears   time.Time     // from when on it hears keys
+	typed   time.Duration // when a person types something, counted from the start
 	done    chan struct{}
 }
 
@@ -92,6 +93,13 @@ func (r *replay) Inject(b []byte) (int, error) {
 		r.next()
 	}
 	return len(b), nil
+}
+
+func (r *replay) LastOperatorWrite() time.Time {
+	if r.typed == 0 || time.Since(r.start) < r.typed {
+		return time.Time{}
+	}
+	return r.start.Add(r.typed)
 }
 
 func (r *replay) Rows() int             { return r.rows }
@@ -206,26 +214,30 @@ func TestAMessageInTheInputGetsAnotherEnter(t *testing.T) {
 	const knock = "01a2a6a7-7b95-7edc-816f-b80cf7237469"
 	for _, version := range []string{"2.1.357", "2.1.185"} {
 		knocked, long, folder := recorded(t, version, "typed-with-enter"), recorded(t, version, "typed-long"), recorded(t, version, "folder-yes")
-		stays := slices.Repeat([]string{enter}, 20)
+		always := slices.Repeat([]string{enter}, 20)
 		for name, c := range map[string]struct {
 			steps []step
 			shown int // so many of them, before it looks
 			text  string
 			want  []string
 			slow  time.Duration
+			typed time.Duration
+			stays bool // it is said that the text may still stand there
 		}{
-			"it stands there":     {knocked, 2, knock, []string{enter}, 0},
-			"a long one":          {long, 2, long[1][0], []string{enter}, 0},
-			"drawn late":          {knocked, 2, knock, []string{enter}, 5 * time.Second},
-			"it was sent":         {knocked, 3, knock, nil, 0},
-			"another text":        {knocked, 2, "01a2a6a7-7b95-7edc-816f-000000000002", nil, 0},
-			"another one, pasted": {long, 2, knock, nil, 0},
-			"a question is open":  {folder[:1], 1, "Yes, I trust this folder", nil, 0},
-			"it cannot be sent":   {knocked[:2], 2, knock, stays, 0},
-			"the agent has ended": {nil, 0, knock, nil, 0},
+			"it stands there":     {knocked, 2, knock, []string{enter}, 0, 0, false},
+			"a long one":          {long, 2, long[1][0], []string{enter}, 0, 0, false},
+			"drawn late":          {knocked, 2, knock, []string{enter}, 5 * time.Second, 0, false},
+			"it was sent":         {knocked, 3, knock, nil, 0, 0, false},
+			"another text":        {knocked, 2, "01a2a6a7-7b95-7edc-816f-000000000002", nil, 0, 0, false},
+			"another one, pasted": {long, 2, knock, nil, 0, 0, false},
+			"a question is open":  {folder[:1], 1, "Yes, I trust this folder", nil, 0, 0, true},
+			"it cannot be sent":   {knocked[:2], 2, knock, always, 0, 0, true},
+			"the agent has ended": {nil, 0, knock, nil, 0, 0, false},
+			"a person types":      {knocked[:2], 2, knock, []string{enter, enter}, 0, 2500 * time.Millisecond, false},
+			"a person has typed":  {knocked, 2, knock, []string{enter}, 0, -time.Second, false},
 		} {
 			t.Run(version+" "+name, func(t *testing.T) {
-				r := &replay{steps: c.steps, rows: 24, slow: c.slow}
+				r, stays := &replay{steps: c.steps, rows: 24, slow: c.slow, typed: c.typed}, false
 				synctest.Test(t, func(t *testing.T) {
 					r.start, r.done = time.Now(), make(chan struct{})
 					if c.shown == 0 {
@@ -234,10 +246,10 @@ func TestAMessageInTheInputGetsAnotherEnter(t *testing.T) {
 					for range c.shown {
 						r.next()
 					}
-					enterAgain(r, t.Name(), c.text)
+					stays = enterAgain(r, c.text, r.start)
 				})
-				if !slices.Equal(r.pressed, c.want) {
-					t.Errorf("pressed %q, want %q", r.pressed, c.want)
+				if !slices.Equal(r.pressed, c.want) || stays != c.stays {
+					t.Errorf("pressed %q, want %q; it may still stand there: %v, want %v", r.pressed, c.want, stays, c.stays)
 				}
 			})
 		}

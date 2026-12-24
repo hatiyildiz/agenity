@@ -1,0 +1,33 @@
+name: try-plain-run
+on:
+  push:
+    branches: ['try/plain-run-*']
+permissions:
+  contents: read
+jobs:
+  all:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [this, before]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    name: all ${{ matrix.version }} ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 4}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: All tests, as the round runs them, twice
+        run: |
+          set +e
+          [ ${{ matrix.version }} = this ] || git checkout -q HEAD~2
+          git log --oneline -1
+          for n in 1 2; do
+            go test ./... -race -count=1 > ../$n.log 2>&1
+            echo "RESULT all ${{ matrix.version }}: exit $?, failed: $(grep '^--- FAIL' ../$n.log | cut -c1-120 | xargs)"
+            grep -h "text file busy" ../$n.log | sed 's/\/tmp\/[^ :]*//g' | cut -c1-260 | sort | uniq -c | head -5 | sed 's/^/BUSY /'
+            grep '^--- FAIL' -A45 ../$n.log | grep "^--- FAIL\|chepherd-come-back\|_test.go:\|OK (id\|FAILED" | cut -c1-300 | sed 's/^/NEAR /'
+          done
+          exit 0

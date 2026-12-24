@@ -336,6 +336,13 @@ func (r *PodmanRuntime) SpawnArgs(agentName, agentHomeDir, agentSecretsDir, cwd 
 		// Per-agent persistent home (claude session files, config).
 		"-v", hostHome+":/home/agent:rw,U",
 		"--workdir", cwd,
+		// Session.Close ends this client with SIGTERM. podman would hand that on to the
+		// agent and stay, and an agent that ignores it would cost the 5 seconds of Close and
+		// the 5 of StopContainer: more than Shutdown waits for all of them.
+		"--sig-proxy=false",
+		// Else `podman ps` says "(starting)" for ever when the podman of the machine is older
+		// than 5.5 and the one in our image is not.
+		"--no-healthcheck",
 	)
 	podArgs = append(append(podArgs, noLabels...), agentNetwork()...)
 	for i, m := range mounts {
@@ -550,7 +557,10 @@ func (r *DockerRuntime) StopContainer(name string) error {
 	full := containerNamePrefix(r.instanceUUID) + name
 	// #258 reopen + #272 — normalised `[chepherd-stop]` prefix.
 	fmt.Fprintf(os.Stderr, "[chepherd-stop] %s: DockerRuntime.StopContainer enter (full=%s)\n", name, full)
-	if stopOut, stopErr := exec.Command("docker", "stop", "--time", "5", full).CombinedOutput(); stopErr != nil {
+	// docker's client hands the SIGTERM of Session.Close on and stays, also with
+	// --sig-proxy=false: the agent has had its 5 seconds. With 5 more here it would take
+	// longer than Shutdown waits for all of them.
+	if stopOut, stopErr := exec.Command("docker", "stop", "--time", "1", full).CombinedOutput(); stopErr != nil {
 		s := strings.ToLower(string(stopOut))
 		if !strings.Contains(s, "no such container") && !strings.Contains(s, "not found") {
 			fmt.Fprintf(os.Stderr, "[chepherd-stop] %s: docker stop FAILED: %v (%s)\n", name, stopErr, strings.TrimSpace(string(stopOut)))

@@ -1,0 +1,47 @@
+# Not committed to the product. (1) Where does start.sh stand still with podman 4.1.1? (2) What is left when Agenity without its image ends?
+name: try-old-and-left
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  old:
+    strategy: {fail-fast: false, matrix: {v: [v4.1.1, v4.2.1, v4.4.4]}}
+    name: podman ${{ matrix.v }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          git worktree add -q $HOME/new eb33f509a6d37c2d68dfb5c8731f2d00a63c151b; mkdir -p $HOME/new/web/dist $HOME/r/repos $HOME/r/.claude
+          podman build -q -t chepherd:latest -f $HOME/new/Containerfile $HOME/new; podman build -q -t chepherd-agent:latest -f Dockerfile.agent .
+          podman save -q -m -o $HOME/both.tar chepherd:latest chepherd-agent:latest
+          printf '[containers]\nlog_driver = "k8s-file"\n[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' > $HOME/eng.conf
+          docker run -d --name eng --privileged --cgroupns=host --user 0 -e HOME=/root -w /src -v eng:/var/lib/containers -v $HOME/new:/src -v $HOME/r/repos:/root/repos -v $HOME/r/.claude:/root/.claude -v $HOME/both.tar:/both.tar:ro --entrypoint sleep quay.io/podman/stable:${{ matrix.v }} 9999
+          docker cp $HOME/eng.conf eng:/etc/containers/containers.conf; docker exec eng mkdir -p /run/user/0/podman; docker exec -d eng podman system service --time 0 unix:///run/user/0/podman/podman.sock; sleep 3; docker exec eng podman load -q -i /both.tar
+      - run: |
+          set +e; X="docker exec eng timeout -k 5 40"
+          $X podman run --rm --network none --entrypoint true chepherd:latest; echo "RESULT ${{ matrix.v }}: any container that ends by itself: exit $?"
+          $X podman run -d --name d1 --network none --entrypoint sleep chepherd:latest 5; echo "RESULT ${{ matrix.v }}: a container in the background: exit $?"
+          $X podman run --rm --network none --entrypoint podman -v /run/user/0/podman/podman.sock:/s chepherd:latest --remote --url unix:///s version 2>&1 | tail -12 | sed 's/^/RESULT   /'; echo "RESULT ${{ matrix.v }}: the question of start.sh: exit ${PIPESTATUS[0]}"
+          docker exec eng timeout -k 5 120 bash -x scripts/start.sh > x 2>&1; echo "RESULT ${{ matrix.v }}: start.sh: exit $?"; grep '^+' x | tail -4 | cut -c1-200 | sed 's/^/RESULT   last lines: /'
+          sleep 5; docker exec eng curl -s -o /dev/null -w "RESULT ${{ matrix.v }}: healthz %{http_code}\n" http://127.0.0.1:8083/healthz; docker exec eng podman ps -a | sed 's/^/RESULT   /'; docker exec eng cat /etc/os-release | grep PRETTY | sed 's/^/RESULT /'; docker exec eng rpm -q conmon crun | sed 's/^/RESULT /'; true
+  left:
+    strategy: {fail-fast: false, matrix: {on: [ubuntu-22.04, ubuntu-24.04], flag: ['as it is', 'for each podman']}}
+    name: left, ${{ matrix.on }}, --sig-proxy=false ${{ matrix.flag }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - run: |
+          if [ "${{ matrix.flag }}" != "as it is" ]; then sed -i 's/^\tif len(podmanArgs()) > 1 {$/\tif true {/' internal/runtime/container.go; git diff --stat; fi
+          go build -o $HOME/agenity .; podman build -q -t chepherd-agent:latest -f Dockerfile.agent . | tail -1; mkdir -p $HOME/repos/proof; git init -q $HOME/repos/proof; podman --version
+      - run: |
+          set +e; cd $HOME/repos; $HOME/agenity run --headless --no-shepherd --listen 127.0.0.1:8099 --state-dir $HOME/st --cwd $HOME/repos > $HOME/log 2>&1 & P=$!
+          sleep 8; T=$(cat $HOME/st/auth.printed); say() { echo "RESULT ${{ matrix.on }}, ${{ matrix.flag }}: $*"; }
+          for n in ann ben cat; do curl -s -o /dev/null -w "RESULT $n %{http_code}\n" -H "Authorization: Bearer $T" -H 'Content-Type: application/json' -d "{\"name\":\"$n\",\"agent\":\"lean-coder\",\"cwd\":\"$HOME/repos/proof\",\"team\":\"crew\",\"role\":\"worker\",\"agent_args\":[\"--base-url\",\"http://127.0.0.1:9991/v1\",\"--model\",\"x\"]}" http://127.0.0.1:8099/api/v1/sessions; done
+          sleep 12; podman ps --format '{{.Names}} {{.Status}}' | sed 's/^/RESULT   /'
+          s=$(date +%s.%N); curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $T" http://127.0.0.1:8099/api/v1/sessions/cat; say "one agent removed in $(echo "$(date +%s.%N) - $s" | bc | cut -c1-5) s"
+          s=$(date +%s.%N); kill -TERM $P; wait $P; say "SIGTERM: the daemon ended after $(echo "$(date +%s.%N) - $s" | bc | cut -c1-5) s; left right then: $(podman ps -a --format '{{.Names}} {{.Status}}' | tr '\n' ';')"
+          sleep 15; say "left 15 s later: $(podman ps -a --format '{{.Names}} {{.Status}}' | tr '\n' ';')"; grep -a 'chepherd-stop\|not every' $HOME/log | sed 's/^/RESULT   /'; true

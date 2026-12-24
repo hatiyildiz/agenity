@@ -1,0 +1,71 @@
+name: try-plain-run
+on: {push: {branches: ['try/plain-run-*']}}
+permissions: {contents: read}
+jobs:
+  machine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, engine: podman, what: podman, parts: plain, script: 'yes'}
+          - {os: ubuntu-latest, engine: docker, what: docker, parts: plain}
+          - {os: ubuntu-latest, engine: podman, what: Fedora}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    name: ${{ matrix.what }} on ${{ matrix.os }}
+    steps:
+      - name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: {repository: agenity-org/agenity, ref: v0.9.9, path: old}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - name: This program and the one before, as the releases are built
+        run: |
+          mv old ../old; git -C ../old log --oneline -1
+          python3 -m venv ../py && ../py/bin/pip install -q websockets
+          CGO_ENABLED=0 go build -o agenity .
+          (cd ../old && CGO_ENABLED=0 go build -o "$GITHUB_WORKSPACE/agenity-old" .)
+          mkdir -p ~/.local/bin && cp agenity ~/.local/bin/chepherd && cp agenity-old ~/.local/bin/chepherd-old
+      - if: matrix.what == 'docker without root'
+        name: docker without root
+        timeout-minutes: 10
+        run: |
+          sudo systemctl disable --now docker.service docker.socket
+          sudo apt-get update -qq; sudo apt-get install -y -qq uidmap dbus-user-session slirp4netns docker-ce-rootless-extras || true
+          which dockerd-rootless-setuptool.sh && dockerd-rootless-setuptool.sh install --force || curl -fsSL https://get.docker.com/rootless | FORCE_ROOTLESS_INSTALL=1 sh
+          echo "DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock" >> $GITHUB_ENV
+          echo "MODEL_HOST=$(hostname -I | cut -d' ' -f1)" >> $GITHUB_ENV
+          DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock docker info --format '{{.SecurityOptions}} {{.OperatingSystem}}'
+      - name: The agent image
+        timeout-minutes: 25
+        run: |
+          ${{ matrix.engine }} --version; id
+          ${{ matrix.engine }} build -q -t chepherd-agent:latest -f Dockerfile.agent .
+      - if: matrix.script == 'yes'
+        name: The image of the daemon, for scripts/start.sh
+        timeout-minutes: 20
+        run: |
+          podman build -q -t chepherd:base -f Containerfile .
+          c=$(podman create chepherd:base) && mkdir -p web && podman cp $c:/app/web/dist web/dist && podman rm $c > /dev/null
+          # start.sh hands on no address of a model, so the image has the one of the stand-in.
+          printf 'FROM localhost/chepherd:base\nENV ANTHROPIC_BASE_URL=http://172.17.0.1:9991 LLM_BASE_URL=http://172.17.0.1:9991/v1 CHEPHERD_DEFAULT_MODEL=claude-opus-4-7 ENABLE_TOOL_SEARCH=false\n' | podman build -q -t chepherd:this -f - .
+          systemctl --user enable --now podman.socket || true
+          ls -l /run/user/$(id -u)/podman/podman.sock; df -h / | tail -1
+      - if: matrix.what != 'Fedora'
+        name: This version
+        timeout-minutes: 40
+        env: {STRICT: 'yes'}
+        run: ../py/bin/python .github/try/plain_run.py ${{ matrix.engine }} ~/.local/bin/chepherd 'this' ${{ matrix.parts }}
+      - if: always() && matrix.script == 'yes'
+        name: This version, scripts/start.sh
+        timeout-minutes: 20
+        env: {DAEMON_IMAGE: 'localhost/chepherd:this', STRICT: 'yes'}
+        run: ../py/bin/python .github/try/plain_run.py podman ~/.local/bin/chepherd 'this' script
+      - if: matrix.what == 'Fedora'
+        name: Fedora
+        timeout-minutes: 60
+        run: bash .github/try/fedora.sh "$PWD/agenity" "$PWD/agenity-old"

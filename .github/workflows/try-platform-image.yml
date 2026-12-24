@@ -1,0 +1,17 @@
+# The platform's recipe with its change for 0.9.8, and the platform's own checks of the image. Publishes nothing.
+name: try-platform-image
+on: {push: {branches: [try/platform-image]}}
+permissions: {contents: read}
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: {repository: openova-io/openova, ref: 6cdb06f6d30a3597d6daa52829794beb786d8c42, path: openova}
+      - run: |
+          docker build -q -f .github/try/Containerfile.platform --build-arg VERSION=0.9.17 --build-arg COMMIT=trial -t img openova
+          docker run --rm --entrypoint sh img -c 'set -e; node --version; /usr/bin/claude --version; chepherd version; ls -la /app
+            grep -qE "_astro/Dashboardws\.[A-Za-z0-9_-]+\.js" /app/web/dist/app/index.html; ! grep -qE "_astro/Dashboard\.[A-Za-z0-9_-]+\.js" /app/web/dist/app/index.html
+            test -d /app/web/dist/v09-stage4-preview; test -d /app/web/dist/v0.9.4; grep -c . /app/THIRD_PARTY_NOTICES; echo all ok' | sed 's/^/RESULT /'

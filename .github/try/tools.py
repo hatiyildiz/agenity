@@ -1,9 +1,9 @@
 """Do agents in the OpenOva image reach Agenity's tools? The image runs as in the chart: one container, a host name like a Pod's, no podman."""
-import json, os, subprocess, sys, time, urllib.request
+import json, os, subprocess, sys, time, urllib.error, urllib.request
 which = sys.argv[1]; vol = os.path.abspath('vol'); home = vol + '/claude-home'; bad = []
 def sh(*c, **k): return subprocess.run(c, capture_output=True, text=True, **k)
 def say(ok, what): print(f'RESULT {which:4} {"ok " if ok else "BAD"} {what}'); ok or bad.append(what)
-os.makedirs(home + '/.claude'); os.makedirs('lookup'); os.makedirs(vol + '/work')
+os.makedirs(home + '/.claude'); os.makedirs('lookup'); os.makedirs(vol + '/workspaces/proof')
 json.dump({'hasCompletedOnboarding': True, 'bypassPermissionsModeAccepted': True, 'autoPermissionsNotificationCount': 99}, open(home + '/.claude.json', 'w'))
 for p in (home + '/.claude/.credentials.json', 'lookup/credentials.json'):
     json.dump({'claudeAiOauth': {'accessToken': 'made-up', 'expiresAt': 4102444800000, 'scopes': ['user:inference'], 'subscriptionType': 'max'}}, open(p, 'w'))
@@ -16,11 +16,12 @@ r = sh('docker', 'run', '-d', '--name', 'daemon', '--hostname', 'agenity-0', '--
 if r.returncode: sys.exit(r.stderr)
 def api(m, p, b=None):
     q = urllib.request.Request('http://127.0.0.1:8080' + p, data=json.dumps(b).encode() if b else None, method=m, headers={'Content-Type': 'application/json'})
-    return json.load(urllib.request.urlopen(q, timeout=60))
+    try: return json.load(urllib.request.urlopen(q, timeout=60))
+    except urllib.error.HTTPError as e: raise RuntimeError(f'{m} {p}: {e.code} {e.read().decode()[:300]}')
 for _ in range(60):
     try: api('GET', '/api/v1/sessions'); break
     except OSError: time.sleep(1)
-for n in ('ann', 'bob'): api('POST', '/api/v1/sessions', {'name': n, 'agent': 'claude-code', 'cwd': '/var/chepherd/state/work', 'team': 'crew', 'role': 'worker'})
+for n in ('ann', 'bob'): api('POST', '/api/v1/sessions', {'name': n, 'agent': 'claude-code', 'cwd': '/var/chepherd/state/workspaces/proof', 'team': 'crew', 'role': 'worker'})
 time.sleep(12)
 print('RESULT', which, 'runs:', {s['name']: s.get('live') for s in api('GET', '/api/v1/sessions')['sessions']})
 files = sh('sudo', 'find', vol, '-name', '.mcp.json').stdout.split(); print('RESULT', which, 'settings:', [f[len(vol):] for f in files])
@@ -47,6 +48,6 @@ for f in files:
     for n in lists[:2]:
         got, err = talk(*ask, {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': n, 'arguments': {}}}, wait=3)
         a = json.dumps(got.get(3, {}).get('result', got.get(3))); say('ann' in a and 'bob' in a or n == 'whoami' and me in a, f'{me} calls {n}: {a[:260]}')
-r = sh('docker', 'exec', '-w', '/var/chepherd/state/work', 'daemon', 'sh', '-c', 'timeout 60 claude mcp list 2>&1 | sed "s/Bearer .*//"'); print('RESULT', which, 'claude mcp list in the folder of the agents:', r.stdout[-400:])
+r = sh('docker', 'exec', '-w', '/var/chepherd/state/workspaces/proof', 'daemon', 'sh', '-c', 'timeout 60 claude mcp list 2>&1 | sed "s/Bearer .*//"'); print('RESULT', which, 'claude mcp list in the folder of the agents:', r.stdout[-400:])
 print('RESULT', which, 'does the name exist:', sh('docker', 'exec', 'daemon', 'getent', 'hosts', 'host.containers.internal').returncode == 0)
 print('BAD:', bad); sys.exit(bool(bad))

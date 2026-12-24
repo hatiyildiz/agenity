@@ -24,7 +24,7 @@
 # products/openova-mcp + core/services/shared from THIS repo).
 #
 #   docker build -f products/agenity/Containerfile \
-#     --build-arg AGENITY_REF=v0.9.8 \
+#     --build-arg AGENITY_REF=v0.9.9 \
 #     -t ghcr.io/openova-io/bp-agenity:dev .
 
 # AGENITY_REF pins the PUBLIC agenity (chepherd daemon) source ref. It is
@@ -35,7 +35,7 @@
 #
 # The default is the commit that .github/workflows/agenity-build.yaml pins, where
 # the choice is explained; change both together.
-ARG AGENITY_REF=7eaf0fcbfbf3c245b40708b0b28ad2493eadf4e3
+ARG AGENITY_REF=e05c04c13cbea84e76c2e2045ea52a4fec486ead
 
 # ─── Stage 0: fetch the PUBLIC agenity (chepherd daemon) source ────────────
 # git is the pin mechanism. AGENITY_REF may be a tag, a branch, OR a bare
@@ -62,7 +62,7 @@ COPY --from=agenity-src /src/web/ ./
 RUN npm run build
 
 # ─── Stage 2: build the chepherd daemon Go binary (mirrors public S2) ──────
-FROM golang:1.25-alpine AS go-builder
+FROM golang:1.27-alpine AS go-builder
 WORKDIR /build
 COPY --from=agenity-src /src/go.mod /src/go.sum ./
 RUN go mod download
@@ -155,7 +155,9 @@ COPY --from=web-builder /build/web/dist          /app/web/dist
 COPY --from=go-builder  /build/catalog            /app/catalog
 COPY --from=go-builder  /build/LICENSE /build/THIRD_PARTY_NOTICES /app/
 COPY --from=agenity-src /src/scripts/chepherd-entrypoint.sh /usr/local/bin/chepherd-entrypoint
-RUN chmod +x /usr/local/bin/chepherd-entrypoint
+# The help and the messages of the program name the command agenity.
+RUN chmod +x /usr/local/bin/chepherd-entrypoint \
+ && ln -s chepherd /usr/local/bin/agenity
 
 # Bake the openova-mcp binary in at the path the chart's
 # CHEPHERD_EXTRA_MCP_JSON stanza references (openovaMCP.binaryPath).

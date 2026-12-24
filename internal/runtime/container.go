@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -505,7 +506,12 @@ func (r *PodmanRuntime) StopContainer(name string) error {
 	// stop/rm shell-outs) with a single token.
 	fmt.Fprintf(os.Stderr, "[chepherd-stop] %s: PodmanRuntime.StopContainer enter (full=%s)\n", name, full)
 	stopArgs := append(append([]string{}, args[1:]...), "stop", "--time", "5", full)
-	stopOut, stopErr := exec.Command(args[0], stopArgs...).CombinedOutput()
+	stop := exec.Command(args[0], stopArgs...)
+	// Ctrl-C goes to every program of the terminal. Who presses it again while Agenity ends its
+	// agents would end podman there, and the containers would go on.
+	alone := &syscall.SysProcAttr{Setpgid: true}
+	stop.SysProcAttr = alone
+	stopOut, stopErr := stop.CombinedOutput()
 	if stopErr != nil {
 		s := strings.ToLower(string(stopOut))
 		// "no such container" is the only benign case — anything else
@@ -521,6 +527,7 @@ func (r *PodmanRuntime) StopContainer(name string) error {
 	}
 	rmArgs := append(append([]string{}, args[1:]...), "rm", "-f", full)
 	rm := exec.Command(args[0], rmArgs...)
+	rm.SysProcAttr = alone
 	out, err := rm.CombinedOutput()
 	if err != nil {
 		s := strings.ToLower(string(out))

@@ -1,0 +1,19 @@
+name: try-tools
+on: {push: {branches: [try/tools-address]}}
+permissions: {contents: read}
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: {include: [{which: old, ref: a1b4aa05868ba5a87c84510d378228bc3545adf9}, {which: new, ref: a7009ade56c8d7098cf61bc31cba92842c691af9}]}
+    name: ${{ matrix.which }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: {repository: openova-io/openova, ref: 79bc562fb2ca8dc621b14650fca33dc32fa55102, path: openova}
+      - run: docker build -q -f openova/products/agenity/Containerfile --build-arg AGENITY_REF=${{ matrix.ref }} --build-arg VERSION=0.9.16 --build-arg CLAUDE_CODE_VERSION=2.1.185 -t img openova
+      - run: python3 .github/try/tools.py ${{ matrix.which }}
+      - run: docker logs daemon 2>&1 | tail -30 | cut -c1-200
+        if: always()

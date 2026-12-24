@@ -1,0 +1,50 @@
+# Not committed to the product. A second look at the change of the base image, as people use it.
+name: try-second
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  save:
+    strategy:
+      fail-fast: false
+      matrix: {v: ['20.10.24', '24.0.9', '26.1.4', '27.0.3', '27.5.1', '28.5.2', '29.4.2', podman]}
+    name: save ${{ matrix.v }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - run: |
+          mkdir -p $HOME/bin $HOME/repos; echo $HOME/bin >> $GITHUB_PATH; go build -o $HOME/bin/agenity .
+          docker build -q -t chepherd-agent:real -f Dockerfile.agent .
+          printf 'FROM chepherd-agent:real\nCOPY --chmod=755 saver.py /usr/local/bin/lean-coder\n' > .github/try/Saver; docker build -q -t chepherd-agent:latest -f .github/try/Saver .github/try
+          docker save chepherd-agent:latest -o $HOME/agent.tar
+          if [ ${{ matrix.v }} = podman ]; then podman load -q -i $HOME/agent.tar; podman tag docker.io/library/chepherd-agent:latest localhost/chepherd-agent:latest; docker rmi -f chepherd-agent:latest chepherd-agent:real; exit; fi
+          # docker of that version: its daemon in a container that sees the same folders, its client on this machine
+          sudo mv $(command -v podman) /usr/local/lib/podman-away; mkdir -p $HOME/run
+          docker run -d --name engine --privileged --network host -v $HOME:$HOME -v engine:/var/lib/docker docker:${{ matrix.v }}-dind dockerd -H unix://$HOME/run/docker.sock -G $(id -g) --iptables=true --bip 10.99.0.1/16 --exec-root=/var/run/eng --pidfile=/var/run/eng.pid
+          docker run --rm --entrypoint cat docker:${{ matrix.v }}-cli /usr/local/bin/docker > $HOME/bin/docker || docker run --rm --entrypoint cat docker:${{ matrix.v }} /usr/local/bin/docker > $HOME/bin/docker
+          chmod +x $HOME/bin/docker; echo "DOCKER_HOST=unix://$HOME/run/docker.sock" >> $GITHUB_ENV; sleep 12; docker logs --tail 5 engine 2>&1 | cut -c1-300
+          sudo chmod 666 $HOME/run/docker.sock; DOCKER_HOST=unix://$HOME/run/docker.sock $HOME/bin/docker load -q -i $HOME/agent.tar; DOCKER_HOST=unix://$HOME/run/docker.sock $HOME/bin/docker version
+      - run: python3 .github/try/second.py save ${{ matrix.v == 'podman' && 'podman' || 'docker' }}
+      - {if: always(), run: 'tail -n 60 $HOME/run.log | cut -c1-300'}
+  people:
+    strategy: {fail-fast: false, matrix: {include: [{on: ubuntu-22.04, way: words}, {on: ubuntu-24.04, way: ends}]}}
+    name: ${{ matrix.way }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    env: {V099: e05c04c}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - run: |
+          git worktree add -q $HOME/old $V099
+          for t in $HOME/old $PWD; do (cd $t/web && npm ci --silent > /dev/null 2>&1 && npm run build > /dev/null 2>&1; ls dist | wc -l); done
+          if [ ${{ matrix.way }} = words ]; then podman build -q -t chepherd:latest -f $HOME/old/Containerfile $HOME/old; podman build -q -t chepherd-agent:latest -f $HOME/old/Dockerfile.agent $HOME/old; go build -tags dashboard -o $HOME/new-agenity .
+          else podman build -q -t chepherd:latest -f Containerfile .; podman build -q -t chepherd-agent:latest -f Dockerfile.agent .; fi
+      - run: OLD=$HOME/old NEW=$PWD python3 .github/try/second.py ${{ matrix.way }}
+      - {if: always(), run: 'tail -n 60 $HOME/run.log | cut -c1-300; podman logs --tail 40 chepherd | cut -c1-300; true'}

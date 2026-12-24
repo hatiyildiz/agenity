@@ -16,9 +16,12 @@ import (
 // is stopped, and keep no copy.
 // It used to answer "credentials never appeared" after a sign-in that worked.
 func TestLoginSubmitWithoutContainers(t *testing.T) {
-	// Stands in for claude-code: takes the code, then writes the sign-in.
+	// Stands in for claude-code: takes the code, writes the sign-in, notes a key that
+	// comes unasked, and asks for Enter.
 	s, home := signInServer(t, `read -r code; printf '{"mcpOAuth":{"x":1}}' > "$HOME/.claude/.credentials.json"; sleep 1
 printf '{"claudeAiOauth":{"accessToken":"%s"}}' "$code" > "$HOME/.claude/.credentials.json"; sleep 1
+stty -icanon min 0 time 10; dd bs=1 count=1 > "$HOME/unasked" 2>/dev/null; stty icanon min 1
+echo "Login successful. Press Enter to continue"; read -r go
 printf '{"oauthAccount":{"emailAddress":"a@example.org"},"hasCompletedOnboarding":true}' > "$HOME/.claude.json"; sleep 60`)
 	cred := filepath.Join(home, ".claude", ".credentials.json")
 	if err := os.MkdirAll(filepath.Dir(cred), 0o700); err != nil {
@@ -45,6 +48,9 @@ printf '{"oauthAccount":{"emailAddress":"a@example.org"},"hasCompletedOnboarding
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude.json")); err != nil {
 		t.Error("claude-code was stopped before it noted who signed in")
+	}
+	if b, err := os.ReadFile(filepath.Join(home, "unasked")); err != nil || len(b) != 0 {
+		t.Errorf("claude-code got %q before it asked for a key (%v)", b, err)
 	}
 	if n := len(s.Vault.ListByProvider("claude-oauth")); n != 0 {
 		t.Errorf("%d copies of the sign-in in the vault, want none", n)

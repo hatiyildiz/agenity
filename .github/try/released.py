@@ -10,10 +10,10 @@ out = open('out.txt', 'w+'); p = subprocess.Popen(['p/chepherd', 'run', '--no-sh
 def text(): return open('out.txt').read()
 end = time.time() + 40
 while time.time() < end and not re.search(r'http://127\.0\.0\.1:\d+/app/', text()): time.sleep(.5)
-m = re.search(r'http://127\.0\.0\.1:\d+', text()); say(bool(m), 'the start names the address of the dashboard')
+m = re.search(r'(http://127\.0\.0\.1:\d+)/app/', text()); print('RESULT addresses in the text:', re.findall(r'\w+://127\.0\.0\.1:\d+[/\w]*', text())); say(bool(m), 'the start names the address of the dashboard')
 if not m: print(re.sub(r'[A-Za-z0-9_-]{30,}', '***', text())[-1500:]); sys.exit(1)
 def get(path, **h):
-    try: r = urllib.request.urlopen(urllib.request.Request(m[0] + path, headers=h), timeout=10); return r.status, dict(r.headers), r.read()
+    try: r = urllib.request.urlopen(urllib.request.Request(m[1] + path, headers=h), timeout=10); return r.status, dict(r.headers), r.read()
     except urllib.error.HTTPError as e: return e.code, dict(e.headers), e.read()
 for path in ('/', '/app/'):
     c, h, b = get(path); say(c == 200 and b'<html' in b.lower(), f'{path}: {c}, {len(b)} bytes, {h.get("Content-Type")}, {h.get("Cache-Control")}, ETag {bool(h.get("Etag") or h.get("ETag"))}')

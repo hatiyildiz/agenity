@@ -24,7 +24,7 @@ for _ in range(60):
 for n in ('ann', 'bob'): api('POST', '/api/v1/sessions', {'name': n, 'agent': 'claude-code', 'cwd': '/var/chepherd/state/workspaces/proof', 'team': 'crew', 'role': 'worker'})
 time.sleep(12)
 print('RESULT', which, 'runs:', {s['name']: s.get('live') for s in api('GET', '/api/v1/sessions')['sessions']})
-files = sh('sudo', 'find', vol, '-name', '.mcp.json').stdout.split(); print('RESULT', which, 'settings:', [f[len(vol):] for f in files])
+files = sh('sudo', 'find', vol + '/sessions', vol + '/workspaces', '-name', '.mcp.json').stdout.split(); print('RESULT', which, 'settings:', [f[len(vol):] for f in files])
 for f in files:
     entry = json.loads(sh('sudo', 'cat', f).stdout)['mcpServers']['agenity']; me = entry['env']['CHEPHERD_AGENT_NAME']
     print('RESULT', which, me, 'has the tool server', entry['command'], entry['args'])

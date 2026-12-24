@@ -15,6 +15,7 @@
 package runtime
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -151,5 +152,38 @@ func TestReapOrphanContainersNoCrashOnEmpty(t *testing.T) {
 	rt := newTestRuntime(t, fcr)
 	if got := rt.ReapOrphanContainers(); got != 0 {
 		t.Errorf("expected 0 reaped on empty, got %d", got)
+	}
+}
+
+// The client of podman ends on SIGTERM and leaves the agent to StopContainer, over the
+// socket of the machine as on the machine itself. The flag against a health check that
+// nobody asked for goes only to a podman of the machine that needs it.
+func TestSpawnArgs_TheFlagsOfTheClient(t *testing.T) {
+	for _, c := range []struct {
+		name, server string // what the podman of the machine says when it is asked
+		beside       bool
+		health       bool
+	}{
+		{"on the machine", "4.9.3", false, false},
+		{"over the socket, 4.0", "4.0.0", true, true},
+		{"over the socket, 5.4", "5.4.2", true, true},
+		{"over the socket, 5.5", "5.5.0", true, false},
+		{"over the socket, 6.2", "6.2.1", true, false},
+		{"over the socket, no answer", "Error: no", true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			engines(t, c.server, "")
+			if c.beside {
+				inTheContainer(t)
+			}
+			args, _ := (&PodmanRuntime{}).SpawnArgs("ann", t.TempDir(), "", "/w", nil, []string{"agent"}, nil)
+			args = args[:slices.Index(args, agentImage)]
+			if !slices.Contains(args, "--sig-proxy=false") {
+				t.Errorf("it hands signals on: %q", args)
+			}
+			if got := slices.Contains(args, "--no-healthcheck"); got != c.health {
+				t.Errorf("--no-healthcheck: %v, want %v", got, c.health)
+			}
+		})
 	}
 }

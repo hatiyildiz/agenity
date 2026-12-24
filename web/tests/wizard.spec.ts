@@ -640,3 +640,36 @@ test('on a phone every pane is on the screen', async ({ page }, info) => {
     expect(box.y + box.height).toBeLessThanOrEqual(844);
   }
 });
+
+test('an agent that did not come back is shown with the reason, and can be started or removed', async ({ page }) => {
+  const waits = (name: string, coming_back: object) => agent(name, { live: false, coming_back });
+  api.sessions = [
+    waits('failed', { state: 'failed', reason: 'the process ended with code 1: no such model', attempts: 3 }),
+    waits('low', { state: 'waiting', reason: 'not enough memory', next_try: new Date(Date.now() + 3600_000).toISOString() }),
+    waits('late', { state: 'waiting', reason: 'not enough memory', next_try: '2026-01-01T10:00:00Z' }),
+    waits('unsaved', { state: 'stopped', reason: 'it comes back at the next start' }),
+    agent('anew', { came_back: true, note: 'Its conversation was not found, so it began anew.' }),
+  ];
+  await open(page);
+  const inspector = page.locator('.inspector');
+  const pick = (name: string) => page.locator('.srow', { hasText: name }).click();
+  await pick('failed');
+  await expect(inspector).toContainText('It did not come back: the process ended with code 1: no such model');
+  for (const name of ['Pause', 'Restart', 'Handoff']) await expect(inspector.getByRole('button', { name })).toHaveCount(0);
+  await pick('late'); // another one is being started
+  await expect(inspector).toContainText('It is started again when it is its turn. Now it does not run: not enough memory');
+  await pick('unsaved');
+  await expect(inspector).toContainText('It is stopped: it comes back at the next start');
+  await pick('low');
+  await expect(inspector).toContainText(/It is started again at .*\d\d.*not enough memory/);
+  await inspector.getByRole('button', { name: 'Remove' }).click();
+  await expect(page.locator('.srow', { hasText: 'low' })).toHaveCount(0);
+  await pick('failed');
+  await inspector.getByRole('button', { name: 'Start' }).click();
+  await expect(inspector.getByRole('button', { name: 'Restart' })).toBeVisible();
+  await expect(inspector).not.toContainText('It did not come back');
+  await pick('anew');
+  await expect(inspector).toContainText('so it began anew');
+  expect(api.calls).toContain('POST /api/v1/sessions/failed/start');
+  expect(api.calls).toContain('DELETE /api/v1/sessions/low');
+});

@@ -44,6 +44,8 @@ podman exec chepherd rm /home/chepherd/.local/state/chepherd/auth.printed
 scripts/stop.sh && scripts/start.sh
 ```
 
+When Agenity stops or is replaced, the agents that ran come back at its next start, one after another, and Claude Code goes on with its conversation. Agenity sends them no message before somebody writes to them; Claude Code itself asks its model one word at every start. With the first message it sends the whole conversation from before to its model again, which can cost much. An agent that cannot come back is in the list with the reason. `agenity run --agents-come-back=false`, or `AGENITY_AGENTS_COME_BACK=false`, switches that off.
+
 To install Agenity on Linux or macOS without the images:
 
 ```bash

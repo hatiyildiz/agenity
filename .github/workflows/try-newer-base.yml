@@ -1,0 +1,46 @@
+# Not committed to the product. The old image and the new one, used as people use them.
+name: try-newer-base
+on: {push: {branches: ['try/newer-base*']}}
+permissions: {contents: read}
+env:
+  OLD_REF: e05c04c  # v0.9.9
+jobs:
+  real:
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {on: ubuntu-24.04, way: host}
+    name: ${{ matrix.way }} on ${{ matrix.on }}
+    steps:
+      - name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Both source trees, as a person has them after the README
+        run: |
+          git worktree add -q $HOME/old $OLD_REF
+          for t in $HOME/old $PWD; do (cd $t/web && npm ci --silent > /dev/null 2>&1 && npm run build > /dev/null 2>&1; ls dist | wc -l); done
+          podman --version; docker --version
+      - name: The images
+        run: |
+          case ${{ matrix.way }} in host|nested-podman) e=podman ;; *) e=docker ;; esac
+          $e build -q -t chepherd:old -f $HOME/old/Containerfile $HOME/old
+          $e build -q -t chepherd:new -f Containerfile .
+          case ${{ matrix.way }} in
+            host|nested-podman) podman build -q -t chepherd-agent:latest -f Dockerfile.agent . ;;
+            nested) docker build -q -t chepherd-agent:latest -f Dockerfile.agent . ;;
+            compose) docker save chepherd:old chepherd:new | podman load -q; podman images ;;
+          esac
+          $e images
+      - if: matrix.way == 'nested-podman'
+        run: podman system connection list; podman info --format '{{.Host.Security.Rootless}}'
+      - run: OLD=$HOME/old NEW=$PWD python3 .github/try/real.py ${{ matrix.way }}
+      - if: always()
+        run: (docker logs chepherd || podman logs chepherd) 2>&1 | tail -60

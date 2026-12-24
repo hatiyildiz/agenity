@@ -1,0 +1,24 @@
+# The published release as a person gets it: the archive, and the one-line installer.
+name: try-released
+on: {push: {branches: [try/released-098]}}
+permissions: {contents: read}
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{on: ubuntu-latest, a: linux_amd64}, {on: ubuntu-24.04-arm, a: linux_arm64}, {on: macos-latest, a: darwin_arm64}]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir a; cd a
+          curl -fsSLO https://github.com/agenity-org/agenity/releases/download/v0.9.8/chepherd_0.9.8_${{ matrix.a }}.tar.gz
+          curl -fsSLO https://github.com/agenity-org/agenity/releases/download/v0.9.8/checksums.txt
+          grep ${{ matrix.a }} checksums.txt | shasum -a 256 -c -
+      - run: python3 .github/try/released.py "$(ls "$PWD"/a/*${{ matrix.a }}.tar.gz)"
+      - name: the installer of the README
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/agenity-org/agenity/main/web/public/install.sh | sh
+          for d in "$HOME/.local/bin" /usr/local/bin; do [ -x "$d/agenity" ] && "$d/agenity" version | sed 's/^/RESULT installer: /'; done

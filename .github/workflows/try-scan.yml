@@ -1,0 +1,32 @@
+name: try-scan
+on: {push: {branches: ['try/scan-*']}}
+permissions: {contents: read}
+jobs:
+  faults:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Grype vulnerability scan (HIGH/CRITICAL)
+        continue-on-error: true
+        uses: anchore/scan-action@v7  # an old one looks into old data and finds nothing new
+        id: grype
+        with:
+          image: alpine:3.15.0
+          severity-cutoff: high
+          fail-build: true
+          only-fixed: true
+          output-format: table  # in the log; any other goes to a file that nobody sees
+      - run: echo "RESULT outcome ${{ steps.grype.outcome }}"
+  clean:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Grype vulnerability scan (HIGH/CRITICAL)
+        continue-on-error: true
+        uses: anchore/scan-action@v7  # an old one looks into old data and finds nothing new
+        id: grype
+        with:
+          image: cgr.dev/chainguard/static:latest
+          severity-cutoff: high
+          fail-build: true
+          only-fixed: true
+          output-format: table  # in the log; any other goes to a file that nobody sees
+      - run: echo "RESULT outcome ${{ steps.grype.outcome }}"

@@ -21,6 +21,9 @@ func (r *Runtime) StartSignInHelper(name, cwd string) (sess *session.Session, st
 		return nil, nil, fmt.Errorf("sign-in helper: %w", err)
 	}
 	argv, env := agent.Resolve(nil, nil)
+	if !r.sharedHome() {
+		argv[0] = agent.Binary
+	}
 	env = withoutPersonsTerminal(env, nil)
 	home, err := r.containerRuntime.AgentHomeDir(name, r.stateDir)
 	if err != nil {

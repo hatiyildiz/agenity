@@ -1401,6 +1401,9 @@ func (r *Runtime) Spawn(spec SpawnSpec) (*SessionInfo, *session.Session, error) 
 
 	set := envSliceToMap(envWithMCP)
 	argv, env := agent.Resolve(extraArgs, set)
+	if !r.sharedHome() {
+		argv[0] = agent.Binary // the one in the agent image; Resolve looks on this machine
+	}
 	env = withoutPersonsTerminal(env, set)
 
 	// Resolve the per-agent secrets dir, then wrap argv in container.

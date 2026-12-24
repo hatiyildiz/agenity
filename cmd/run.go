@@ -717,7 +717,7 @@ func runRunCmd(cmd *cobra.Command, args []string) error {
 		endSignIns()
 		mcpSrv.Stop()
 		// They stay wanted, and come back at the next start.
-		rt.Shutdown(10 * time.Second)
+		rt.Shutdown(15 * time.Second)
 	}
 
 	leave := "Press Ctrl-C to stop Agenity and its agents."

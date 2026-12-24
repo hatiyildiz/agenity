@@ -1,0 +1,39 @@
+name: try-plain-run
+on:
+  push:
+    branches: ['try/plain-run-*']
+permissions:
+  contents: read
+jobs:
+  again:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [this, before]
+    name: again, ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 4}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: The test many times under load
+        run: |
+          set +e
+          [ ${{ matrix.version }} = this ] || git checkout -q HEAD~2
+          git log --oneline -1; nproc
+          go test -race -c -o one ./internal/runtime || exit 1
+          cd internal/runtime
+          for n in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            ( timeout 1300 ../../one -test.run 'TestOneThatCannotComeBackIsShownAndGivenUp$' -test.count=100 -test.v > $n.log 2>&1; echo "exit $? of $n" ) &
+          done
+          wait
+          echo "RESULT ${{ matrix.version }}: passed $(cat *.log | grep -c '^--- PASS: TestOne'), failed $(cat *.log | grep -c '^--- FAIL: TestOne')"
+          grep -h "_test.go:[0-9]*: " *.log | sort | uniq -c | cut -c1-250 | head -20
+          echo "what the daemon says of each attempt"
+          grep -h "chepherd-come-back" *.log | sed 's/\/tmp\/[^ :]*//g' | cut -c1-260 | sort | uniq -c | sort -rn | head -20
+          echo "around the first failure"
+          f=$(grep -l '^--- FAIL: TestOne' *.log | head -1)
+          [ -z "$f" ] || grep -B60 -m1 '^--- FAIL: TestOne' $f | grep -v eyJ | cut -c1-260
+          exit 0

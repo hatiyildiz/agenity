@@ -1,0 +1,70 @@
+name: try-read-plain
+on: {push: {branches: ['try/read-plain-*']}}
+permissions: {contents: read}
+jobs:
+  machine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {what: docker, os: ubuntu-latest, engine: docker, parts: own_claude number theend terminal sandbox_net onenet normal written}
+          - {what: podman, os: ubuntu-latest, engine: podman, parts: own_claude number theend terminal sandbox_net onenet normal private written}
+          - {what: store, os: ubuntu-latest, engine: podman, parts: renewed cut taken}
+          - {what: podman 3.4, os: ubuntu-22.04, engine: podman, parts: own_claude number terminal normal cut, last: nosub}
+          - {what: others, os: ubuntu-latest, engine: podman, parts: rootcwd, script: sharing, large: 'yes'}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    name: ${{ matrix.what }}
+    steps:
+      - name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1; df -i / | tail -1
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: {repository: agenity-org/agenity, ref: v0.9.9, path: old}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27'}
+      - name: This program and the one before, as the releases are built
+        run: |
+          mv old ../old
+          python3 -m venv ../py && ../py/bin/pip install -q websockets
+          CGO_ENABLED=0 go build -o agenity .
+          (cd ../old && CGO_ENABLED=0 go build -o "$GITHUB_WORKSPACE/agenity-old" .)
+          mkdir -p ~/.local/bin && cp agenity ~/.local/bin/chepherd && cp agenity-old ~/.local/bin/chepherd-old
+      - name: The agent image
+        timeout-minutes: 25
+        run: |
+          ${{ matrix.engine }} --version; id
+          ${{ matrix.engine }} build -q -t chepherd-agent:latest -f Dockerfile.agent .
+      - if: matrix.script
+        name: The image of the daemon, for scripts/start.sh
+        timeout-minutes: 20
+        run: |
+          podman build -q -t chepherd:base -f Containerfile .
+          c=$(podman create chepherd:base) && mkdir -p web && podman cp $c:/app/web/dist web/dist && podman rm $c > /dev/null
+          printf 'FROM localhost/chepherd:base\nENV ANTHROPIC_BASE_URL=http://172.17.0.1:9991 LLM_BASE_URL=http://172.17.0.1:9991/v1 CHEPHERD_DEFAULT_MODEL=claude-opus-4-7 ENABLE_TOOL_SEARCH=false\n' | podman build -q -t chepherd:this -f - .
+          systemctl --user enable --now podman.socket || true
+      - name: The parts
+        timeout-minutes: 75
+        env: {STRICT: 'yes', OLD: agenity-old}
+        run: ../py/bin/python .github/try/read_plain6.py ${{ matrix.engine }} ~/.local/bin/chepherd this ${{ matrix.parts }}
+      - if: always() && matrix.script
+        name: scripts/start.sh and scripts/stop.sh
+        timeout-minutes: 25
+        env: {DAEMON_IMAGE: 'localhost/chepherd:this', STRICT: 'yes'}
+        run: ../py/bin/python .github/try/read_plain6.py podman ~/.local/bin/chepherd this ${{ matrix.script }}
+      - if: always() && matrix.large
+        name: Somebody with a large number
+        timeout-minutes: 25
+        run: |
+          sudo useradd -m -u 200000 -s /bin/bash large; grep large /etc/subuid /etc/subgid || echo 'large:300000:65536' | sudo tee -a /etc/subuid /etc/subgid
+          sudo loginctl enable-linger large; sleep 3; sudo ls -ld /run/user/200000
+          sudo mkdir -p /opt/try /home/large/.local/bin; sudo cp -r ../py .github/try/read_plain6.py /opt/try/; sudo cp ~/.local/bin/chepherd /home/large/.local/bin/; sudo chown -R large: /home/large /opt/try
+          podman save chepherd-agent:latest | sudo -H -u large env XDG_RUNTIME_DIR=/run/user/200000 sh -c 'cd; podman load -q'
+          sudo -H -u large env XDG_RUNTIME_DIR=/run/user/200000 STRICT=yes sh -c 'cd /opt/try && mkdir -p w && cd w && ls -l /opt/try/py/bin/python && PYTHONPATH=$(ls -d /opt/try/py/lib/python3*/site-packages) python3 /opt/try/read_plain6.py podman /home/large/.local/bin/chepherd large number theend'
+      - if: always() && matrix.last
+        name: The last part
+        timeout-minutes: 15
+        env: {STRICT: 'yes', OLD: agenity-old}
+        run: ../py/bin/python .github/try/read_plain6.py ${{ matrix.engine }} ~/.local/bin/chepherd this ${{ matrix.last }}

@@ -1,0 +1,25 @@
+# Not committed to the product. A second look at the change of the base image, as people use it.
+name: try-second
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  people:
+    strategy: {fail-fast: false, matrix: {include: [{on: ubuntu-22.04, way: words}]}}
+    name: ${{ matrix.way }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    env: {V099: e05c04c}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - run: |
+          git worktree add -q $HOME/old $V099
+          for t in $HOME/old $PWD; do (cd $t/web && npm ci --silent > /dev/null 2>&1 && npm run build > /dev/null 2>&1; ls dist | wc -l); done
+          if [ ${{ matrix.way }} = words ]; then podman build -q -t chepherd:latest -f $HOME/old/Containerfile $HOME/old; podman build -q -t chepherd-agent:latest -f $HOME/old/Dockerfile.agent $HOME/old; go build -tags dashboard -o $HOME/new-agenity .
+          else podman build -q -t chepherd:latest -f Containerfile .; podman build -q -t chepherd-agent:latest -f Dockerfile.agent .; fi
+      - run: OLD=$HOME/old NEW=$PWD python3 .github/try/second.py ${{ matrix.way }}
+      - {if: always(), run: 'tail -n 60 $HOME/run.log | cut -c1-300; podman logs --tail 40 chepherd | cut -c1-300; true'}

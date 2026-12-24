@@ -15,6 +15,7 @@
 package runtime
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -151,5 +152,22 @@ func TestReapOrphanContainersNoCrashOnEmpty(t *testing.T) {
 	rt := newTestRuntime(t, fcr)
 	if got := rt.ReapOrphanContainers(); got != 0 {
 		t.Errorf("expected 0 reaped on empty, got %d", got)
+	}
+}
+
+// The client of podman ends on SIGTERM and leaves the agent to StopContainer, over the
+// socket of the machine as on the machine itself, and the agent has no health check.
+func TestSpawnArgs_TheClientKeepsSignalsToItself(t *testing.T) {
+	for _, beside := range []bool{false, true} {
+		if beside {
+			inTheContainer(t)
+		}
+		args, _ := (&PodmanRuntime{}).SpawnArgs("ann", t.TempDir(), "", "/w", nil, []string{"agent"}, nil)
+		image := slices.Index(args, agentImage)
+		for _, flag := range []string{"--sig-proxy=false", "--no-healthcheck"} {
+			if at := slices.Index(args, flag); at < 0 || at > image {
+				t.Errorf("over the socket %v: no %s before the image: %q", beside, flag, args)
+			}
+		}
 	}
 }

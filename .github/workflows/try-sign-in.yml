@@ -1,0 +1,38 @@
+# Not committed to the product. The scanner step v7 alone: a registry that asks for a sign-in, with and without one.
+name: try-sign-in
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  v7:
+    strategy: {fail-fast: false, matrix: {signed: [true, false]}}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: A registry that asks for a sign-in
+        run: |
+          mkdir -p auth && docker run --rm --entrypoint htpasswd httpd:2 -Bbn someone made-up > auth/htpasswd
+          docker run -d -p 5000:5000 -v $PWD/auth:/auth -e REGISTRY_AUTH=htpasswd -e REGISTRY_AUTH_HTPASSWD_REALM=x -e REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd registry:2
+          printf '[[registry]]\nlocation = "localhost:5000"\ninsecure = true\n' | sudo tee /etc/containers/registries.conf.d/here.conf
+          sleep 3; podman pull -q docker.io/library/alpine:3.15.0
+      - id: push
+        run: |
+          podman tag docker.io/library/alpine:3.15.0 localhost:5000/a/b:latest
+          podman push -q --creds someone:made-up --digestfile d localhost:5000/a/b:latest; echo "digest=$(cat d)" >> $GITHUB_OUTPUT
+          podman rmi -af > /dev/null
+      - uses: redhat-actions/podman-login@v1
+        if: matrix.signed
+        with: {registry: 'localhost:5000', username: someone, password: made-up}
+      - {id: v7, continue-on-error: true, uses: anchore/scan-action@v7, with: {image: 'localhost:5000/a/b:latest@${{ steps.push.outputs.digest }}', severity-cutoff: high, fail-build: true, only-fixed: true, output-format: table}}
+      - run: echo "RESULT signed in ${{ matrix.signed }} -- v7 ${{ steps.v7.outcome }}"
+  which:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - run: |
+          printf 'FROM almalinux:9-minimal\n' > /tmp/C; sed -n '/^RUN microdnf/,/clean all/p' Containerfile >> /tmp/C
+          docker build -q -t x -f /tmp/C /tmp
+          docker create --name taken x; docker cp taken:/usr/bin/podman /tmp/podman
+          go version -m /tmp/podman | grep -E 'go1|podman/v5|vcs|golang.org/x/crypto|grpc' | cut -c1-300 | sed 's/^/RESULT /'
+          docker images x | sed 's/^/RESULT /'; docker inspect almalinux:9-minimal --format 'RESULT base {{.Created}}' || true

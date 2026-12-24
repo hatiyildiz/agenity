@@ -1,27 +1,58 @@
 name: try-first-run
-on: {push: {branches: [try/first-run]}}
+on: {push: {branches: [try/first-run-two]}}
 permissions: {contents: read}
+env:
+  NEW: 748afc540061317ea588470d3c274a92ab687839
+  OLD: a1b4aa05868ba5a87c84510d378228bc3545adf9   # 0.9.7
 jobs:
   podman:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {what: "0.9.7", ref: a1b4aa05868ba5a87c84510d378228bc3545adf9}
-          - {what: "0.9.7 and the repair", ref: ce3c12ff52e61d4f6d796b9fd47efcaeaa9f0b23}
-          - {what: "agents come back, and the repair", ref: a8358bcdd2d0cade291a82a157a44abafdbb1660}
-    name: ${{ matrix.what }}
+          - {claude: 2.1.357, person: nobody}
+          - {claude: 2.1.357, person: person}
+          - {claude: 2.1.185, person: nobody}
+          - {claude: 2.1.185, person: person}
+          - {claude: 2.1.185, person: nobody, half: old-image}    # the image of 0.9.7 takes the newest claude-code, whatever is asked for
+          - {claude: 2.1.357, person: nobody, half: old-daemon}   # printed, not judged: it shows the fault
+    name: podman ${{ matrix.claude }} ${{ matrix.person }} ${{ matrix.half }}
     steps:
       - uses: actions/checkout@v4
-        with: {ref: "${{ matrix.ref }}"}
+        with: {path: daemon, ref: "${{ matrix.half == 'old-daemon' && env.OLD || env.NEW }}"}
+      - uses: actions/checkout@v4
+        with: {path: image, ref: "${{ matrix.half == 'old-image' && env.OLD || env.NEW }}"}
       - uses: actions/checkout@v4
         with: {path: trial}
       - uses: actions/setup-go@v5
-        with: {go-version: '1.25'}
-      - run: pip install -q websockets && go build -o agenity .
+        with: {go-version: '1.25', cache-dependency-path: daemon/go.sum}
+      - run: pip install -q websockets && cd daemon && go build -o agenity .
       - run: |
-          podman build -q -t agent-base -f Dockerfile.agent --build-arg CLAUDE_VERSION=2.1.185 .
+          podman build -q -t agent-base -f Dockerfile.agent --build-arg CLAUDE_VERSION=${{ matrix.claude }} .
           printf 'FROM localhost/agent-base\nENV ANTHROPIC_BASE_URL=http://127.0.0.1:9991\n' | podman build -q -t chepherd-agent:latest -
-      - run: python3 trial/.github/try/first_run.py
+        working-directory: image
+      - run: ./agenity doctor
+        working-directory: daemon
+      - run: python3 ../trial/.github/try/first_run.py podman ${{ matrix.person }} ${{ matrix.half }}
+        working-directory: daemon
+  bare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        claude: [2.1.357, 2.1.185]
+        person: [nobody, person]
+    name: without containers ${{ matrix.claude }} ${{ matrix.person }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: daemon, ref: "${{ env.NEW }}"}
+      - uses: actions/checkout@v4
+        with: {path: trial}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25', cache-dependency-path: daemon/go.sum}
+      - run: pip install -q websockets && npm install -g @anthropic-ai/claude-code@${{ matrix.claude }} && cd daemon && go build -o agenity .
+      - run: python3 ../trial/.github/try/first_run.py bare ${{ matrix.person }}
+        working-directory: daemon

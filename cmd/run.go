@@ -42,7 +42,6 @@ import (
 	"github.com/agenity-org/agenity/internal/ptyhost/session"
 	"github.com/agenity-org/agenity/internal/runtime"
 	"github.com/agenity-org/agenity/internal/runtimehttp"
-	"github.com/agenity-org/agenity/internal/runtimetui"
 	"github.com/agenity-org/agenity/internal/scrummaster"
 	"github.com/agenity-org/agenity/internal/vault"
 	"github.com/agenity-org/agenity/internal/webrtcrtc"
@@ -53,7 +52,6 @@ var (
 	runFlagCwd                      string
 	runFlagNoShepherd               bool
 	runFlagStateDir                 string
-	runFlagHeadless                 bool
 	runFlagListen                   string
 	runFlagWebDir                   string
 	runFlagMCPListen                string
@@ -74,10 +72,10 @@ var (
 
 var runCmd = &cobra.Command{
 	Use:   "run",
-	Short: "Start the runtime and the dashboard",
-	Long: `'agenity run' starts the Agenity runtime: pty-host hosting agents,
-@target in-band relay for agent-to-agent messaging, runtime registry with tribe/role
-metadata.
+	Short: "Start Agenity in the foreground",
+	Long: `'agenity run' starts Agenity and stays in the foreground. It prints the address
+of the dashboard, or how to get the dashboard when there is none, and the file
+with the sign-in token. Ctrl-C ends Agenity and its agents.
 
 The first start has no agent. Agents are started in the dashboard. With
 --no-shepherd=false it also starts the shepherd, an agent that watches the
@@ -94,9 +92,9 @@ func init() {
 	runCmd.Flags().StringVar(&runFlagCwd, "cwd", "", "folder of the default shepherd (default: current); when it is named, agents may start others in it")
 	runCmd.Flags().BoolVar(&runFlagNoShepherd, "no-shepherd", true, "skip the default shepherd (4-eyes off); use --no-shepherd=false to enable")
 	runCmd.Flags().StringVar(&runFlagStateDir, "state-dir", "", "runtime state dir (default: ~/.local/state/chepherd-v05)")
-	runCmd.Flags().BoolVar(&runFlagHeadless, "headless", false, "skip TUI; print runtime status + sleep (for testing / systemd)")
+	runCmd.Flags().Bool("headless", false, "changes nothing: Agenity always runs like this (accepted because services and images pass it)")
 	runCmd.Flags().StringVar(&runFlagListen, "listen", "127.0.0.1:8080", "HTTP/WS listen addr (set to '' to disable; for web/mobile clients)")
-	runCmd.Flags().StringVar(&runFlagWebDir, "web-dir", "", "serve Astro static build from this dir (production mode; empty = dev-proxy mode)")
+	runCmd.Flags().StringVar(&runFlagWebDir, "web-dir", "", "folder with the built dashboard, web/dist in the repository (empty = no dashboard)")
 	runCmd.Flags().StringVar(&runFlagMCPListen, "mcp-listen", "", "MCP HTTP/WS listen addr (default: $CHEPHERD_MCP_LISTEN or "+mcpserver.DefaultListenAddr+")")
 	// #225 row C1 — federation peer registry. Empty string disables;
 	// when set, this chepherd announces itself + polls for peers + caches
@@ -616,11 +614,7 @@ func runRunCmd(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("http server: %w", err)
 		}
 		httpSrv = hs
-		if runFlagWebDir != "" {
-			fmt.Printf("✓ HTTP/WS server + web UI on http://%s (web-dir: %s)\n", runFlagListen, runFlagWebDir)
-		} else {
-			fmt.Printf("✓ HTTP/WS server listening on http://%s (web/mobile clients)\n", runFlagListen)
-		}
+		fmt.Printf("✓ HTTP/WS server listening on http://%s (web/mobile clients)\n", runFlagListen)
 		// #527 Wave T3.1 — federation-facing mTLS listener. Separate
 		// bind so cross-org peers terminate mTLS at the dedicated
 		// surface while the dashboard listener stays plain TLS
@@ -679,11 +673,11 @@ func runRunCmd(cmd *cobra.Command, args []string) error {
 			go bootstrapShepherd(rt, shepSess)
 		}
 	}
-	fmt.Println("\nRuntime up. Open http://" + runFlagListen + " (dashboard) to spawn workers.")
-	fmt.Println()
+	fmt.Println("\n" + whereToGo(runFlagListen, runFlagWebDir))
+	if authToken != "" {
+		fmt.Printf("Sign-in token: in the file %s\n", filepath.Join(stateDir, "auth.printed"))
+	}
 
-	// Graceful shutdown plumbing — fires whether TUI exits naturally or
-	// SIGINT/SIGTERM arrives.
 	shutdown := func() {
 		fmt.Println("\nShutting down...")
 		endBuilds() // before the agents: whoever ends the daemon may not wait for all of them
@@ -697,35 +691,20 @@ func runRunCmd(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if runFlagHeadless {
-		fmt.Println("Headless mode. Press Ctrl-C to stop.")
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-		heartbeat := time.NewTicker(30 * time.Second)
-		defer heartbeat.Stop()
-		for {
-			select {
-			case <-sig:
-				shutdown()
-				return nil
-			case <-heartbeat.C:
-				fmt.Printf("[%s] alive sessions: %d\n", time.Now().UTC().Format("15:04:05"), len(rt.List()))
-			}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	fmt.Println("Press Ctrl-C to stop Agenity and its agents.")
+	heartbeat := time.NewTicker(30 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-sig:
+			shutdown()
+			return nil
+		case <-heartbeat.C:
+			fmt.Printf("[%s] alive sessions: %d\n", time.Now().UTC().Format("15:04:05"), len(rt.List()))
 		}
 	}
-
-	// Launch the v0.5 TUI (separate package from the legacy internal/tui).
-	app := runtimetui.New(rt)
-	// Background SIGINT/SIGTERM handler — calls Stop() to break out of TUI.
-	go func() {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-		<-sig
-		app.Stop()
-	}()
-	err = app.Run()
-	shutdown()
-	return err
 }
 
 // setUpAuth returns the sign-in of the mode and the token to ask for. An error

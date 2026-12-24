@@ -47,9 +47,26 @@ type startedDaemon struct {
 	ended     chan struct{}
 }
 
-// startDaemon runs the program on stateDir. env is added to an environment
-// that holds none of the program's own settings.
+// startDaemon runs the program on stateDir as a service does.
 func startDaemon(t *testing.T, bin, stateDir string, env []string, args ...string) *startedDaemon {
+	t.Helper()
+	d := newDaemon(t, bin, stateDir, env, append([]string{"--headless"}, args...)...)
+	out, err := os.Create(d.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+	d.cmd.Stdout, d.cmd.Stderr = out, out
+	if err := d.cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	d.started()
+	return d
+}
+
+// newDaemon is the program on stateDir before its start. env is added to an
+// environment that holds none of the program's own settings.
+func newDaemon(t *testing.T, bin, stateDir string, env []string, args ...string) *startedDaemon {
 	t.Helper()
 	d := &startedDaemon{
 		t:     t,
@@ -58,14 +75,8 @@ func startDaemon(t *testing.T, bin, stateDir string, env []string, args ...strin
 		log:   filepath.Join(t.TempDir(), "log"),
 		ended: make(chan struct{}),
 	}
-	out, err := os.Create(d.log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = out.Close() }()
-	d.cmd = exec.Command(bin, append([]string{"run", "--headless", "--state-dir", stateDir,
+	d.cmd = exec.Command(bin, append([]string{"run", "--state-dir", stateDir,
 		"--listen", d.http, "--mcp-listen", d.mcp}, args...)...)
-	d.cmd.Stdout, d.cmd.Stderr = out, out
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "CHEPHERD_") && !strings.HasPrefix(kv, "AGENITY_") {
 			d.cmd.Env = append(d.cmd.Env, kv)
@@ -73,12 +84,13 @@ func startDaemon(t *testing.T, bin, stateDir string, env []string, args ...strin
 	}
 	d.cmd.Env = append(d.cmd.Env, "HOME="+t.TempDir(), "CHEPHERD_FORCE_BAREEXEC=1")
 	d.cmd.Env = append(d.cmd.Env, env...)
-	if err := d.cmd.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	go func() { _ = d.cmd.Wait(); close(d.ended) }()
-	t.Cleanup(d.stop)
 	return d
+}
+
+// started waits for its end from now on.
+func (d *startedDaemon) started() {
+	go func() { _ = d.cmd.Wait(); close(d.ended) }()
+	d.t.Cleanup(d.stop)
 }
 
 func (d *startedDaemon) stop() {

@@ -4,6 +4,16 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 
 ## [Unreleased]
 
+### Fixed
+
+- `agenity run` in a terminal showed nothing after its first lines, and neither Ctrl-C nor SIGTERM ended it. It now says where the dashboard is, which file holds the sign-in token and how to stop it, and stays in the foreground. Ctrl-C ends it and its agents.
+- The program of a release does not contain the dashboard, but the start sent you to an address that answered 404. It now says that the dashboard is missing and prints the commands that build it for your version. With `--web-dir` it names the page of the dashboard itself, `/app/`.
+- `install.sh` in the root of the repository built the dashboard and did not give it to the service and the start script, so their address answered 404 too.
+
+### Removed
+
+- The terminal page of `agenity run`, which never appeared. The dashboard does what it was meant for. `--headless` switched it off; it is still accepted and changes nothing.
+
 ## [0.9.7] — 2026-12-24
 
 ### Fixed

@@ -3843,9 +3843,8 @@ func (r *Runtime) materializeClaudeSecrets(spec SpawnSpec, dir string, fs agentO
 	// userID + oauthAccount, claude-code re-runs the welcome /
 	// login-method flow even with a valid credentials.json — that
 	// was the "4× Enter" bug operators kept hitting.
-	onboarding := r.buildClaudeOnboardingStub()
-	if onboarding != "" {
-		_ = os.WriteFile(filepath.Join(dir, "claude-onboarding"), []byte(onboarding), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "claude-onboarding"), []byte(r.buildClaudeOnboardingStub()), 0o644); err != nil {
+		return "", err
 	}
 	return spec.signIn.account, nil
 }
@@ -4022,24 +4021,22 @@ func (r *Runtime) pushCredToContainer(agentName, containerName, payload string) 
 // for the host machine, etc.) is NOT propagated — it'd leak operator
 // project state into every agent and bloat the file.
 //
-// Returns "" if no host file exists; callers skip writing the stub and
-// the agent runs through the onboarding flow as before (only useful for
-// the very-first OAuth-capture, which is acceptable).
+// The stub always says that the first run is done, also when there is no host
+// file, as on a machine where nobody has used claude-code: the agent has a
+// sign-in, and without that note claude-code asks for another one.
 func (r *Runtime) buildClaudeOnboardingStub() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	raw, err := r.readUpTo(filepath.Join(home, ".claude.json"), 16*mostOfAFile) // it grows with each project
-	if err != nil {
-		return ""
-	}
 	var host map[string]any
-	if err := json.Unmarshal(raw, &host); err != nil {
-		return ""
+	if home, err := os.UserHomeDir(); err == nil {
+		path := filepath.Join(home, ".claude.json")
+		raw, err := r.readUpTo(path, 16*mostOfAFile) // it grows with each project
+		if err == nil {
+			err = json.Unmarshal(raw, &host)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "[chepherd-spawn-secrets] the settings in %s do not reach the agents: %v\n", path, err)
+		}
 	}
 	allow := []string{
-		"hasCompletedOnboarding",
 		"userID",
 		"oauthAccount",
 		"firstStartTime",
@@ -4061,15 +4058,11 @@ func (r *Runtime) buildClaudeOnboardingStub() string {
 		"officialMarketplaceAutoInstallAttempted",
 		"officialMarketplaceAutoInstalled",
 	}
-	stub := map[string]any{}
+	stub := map[string]any{"hasCompletedOnboarding": true}
 	for _, k := range allow {
 		if v, ok := host[k]; ok {
 			stub[k] = v
 		}
-	}
-	// Sane defaults if host lacked anything load-bearing.
-	if _, ok := stub["hasCompletedOnboarding"]; !ok {
-		stub["hasCompletedOnboarding"] = true
 	}
 	b, err := json.Marshal(stub)
 	if err != nil {

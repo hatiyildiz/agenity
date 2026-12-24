@@ -45,7 +45,8 @@ class Model(http.server.BaseHTTPRequestHandler):
     def log_message(s, *a): pass
 
 
-SIGN_IN = {'claudeAiOauth': {'accessToken': 'made-up', 'refreshToken': 'made-up', 'expiresAt': 4102444800000, 'scopes': ['user:inference'], 'subscriptionType': 'max'}}
+# No refresh token: with one, claude-code asks the real sign-in server when it can reach it, hears no, and throws the sign-in away.
+SIGN_IN = {'claudeAiOauth': {'accessToken': 'made-up', 'expiresAt': 4102444800000, 'scopes': ['user:inference'], 'subscriptionType': 'max'}}
 # Types of our own, with the working folder as the place for their files.
 TYPES = [{'slug': 'shaky', 'binary': '/bin/sh', 'defaultArgs': ['-c', 'test -e gone && { echo no such model; exit 3; }; echo ready; exec cat']},
          {'slug': 'taker', 'binary': '/bin/sh', 'defaultArgs': ['-c', 'echo started >> taken; echo ready; exec cat']},
@@ -282,5 +283,8 @@ for f in parts:
     try: f()
     except Exception as e: out(f.__name__, False, f'could not be checked: {type(e).__name__}: {str(e)[:900]}')
 log = getattr(D, 'saved', '')
+for path in sh('sudo', 'find', TOP, '-name', '.credentials.json', must=False).split():
+    v = sh('sudo', 'cat', path, must=False)
+    out('the sign-in is still there', None, f'{path.replace(TOP, "")}: {"accessToken" in v}, {len(v)} characters')
 print(re.sub(r'(?m)^(?!.*(come-back|warn|error|fail)).*\n', '', log)[-5000:])
 print('BAD:', bad or 'nothing'); sys.exit(bool(bad))

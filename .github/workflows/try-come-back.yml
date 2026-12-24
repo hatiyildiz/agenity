@@ -1,7 +1,7 @@
-# Put this file under .github/workflows/ and come_back.py under .github/try/ of a branch try/come-back-one.
+# Put this file under .github/workflows/ and come_back.py under .github/try/ of a branch try/come-back-two.
 # REF: the commit to try, OLD: the version before; both have to be on GitHub.
 name: try-come-back
-on: {push: {branches: [try/come-back-one]}}
+on: {push: {branches: [try/come-back-two]}}
 permissions: {contents: read}
 env:
   REF: ${{ github.sha }}

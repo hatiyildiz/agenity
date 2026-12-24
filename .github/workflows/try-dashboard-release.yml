@@ -1,0 +1,32 @@
+name: try-dashboard-release
+on: {push: {branches: [try/dashboard-release]}}
+permissions: {contents: read}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm, cache-dependency-path: web/package-lock.json}
+      - uses: goreleaser/goreleaser-action@v6
+        with: {version: latest, args: release --clean --snapshot --skip=publish}
+      - run: ls -la dist/*.tar.gz && cat dist/checksums.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: archives, path: dist/*.tar.gz, retention-days: 1}
+  run:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{on: ubuntu-latest, a: linux_amd64}, {on: ubuntu-24.04-arm, a: linux_arm64}, {on: macos-latest, a: darwin_arm64}]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: archives, path: a}
+      - run: python3 .github/try/released.py "$(ls "$PWD"/a/*${{ matrix.a }}.tar.gz)"

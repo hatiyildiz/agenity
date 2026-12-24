@@ -1,0 +1,20 @@
+# Not committed to the product. What the client of podman does with sizes, keys and signals, old, new, and new with --sig-proxy=false.
+name: try-terminal
+on: {push: {branches: ['try/read-newer-base*']}}
+permissions: {contents: read}
+jobs:
+  terminal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: {CHANGE: eb33f509a6d37c2d68dfb5c8731f2d00a63c151b, V099: e05c04c}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          git fetch -q https://github.com/agenity-org/agenity.git refs/tags/v0.9.9:refs/tags/v0.9.9 || true
+          git worktree add -q $HOME/new $CHANGE; git worktree add -q $HOME/old $V099
+          podman build -q -t chepherd:old -f $HOME/old/Containerfile $HOME/old; podman build -q -t chepherd:new -f $HOME/new/Containerfile $HOME/new
+          podman build -q -t chepherd-agent:latest -f Dockerfile.agent .
+          sed -i -e 's#pty\.py#term.py#g' -e 's/^    # 2\. the state .*/    return/' .github/try/read.py
+          grep -n 'term.py\|^    return' .github/try/read.py | cut -c1-120
+      - run: NEW=$HOME/new OLD=$HOME/old JOIN=$PWD NEW_PROGRAM=x JOIN_PROGRAM=x python3 .github/try/read.py details

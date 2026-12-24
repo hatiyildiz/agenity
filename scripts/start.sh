@@ -17,6 +17,39 @@ IMAGE="${CHEPHERD_IMAGE:-chepherd:latest}"
 AGENT_IMAGE="${CHEPHERD_AGENT_IMAGE:-chepherd-agent:latest}"
 PORT="${CHEPHERD_PORT:-8083}"
 
+# Path to the operator's rootless podman socket. systemd-managed:
+# `systemctl --user enable --now podman.socket` if missing.
+HOST_PODMAN_SOCK="/run/user/$(id -u)/podman/podman.sock"
+if [ ! -S "${HOST_PODMAN_SOCK}" ]; then
+  echo "→ Enabling rootless podman socket (systemctl --user enable --now podman.socket)" >&2
+  systemctl --user enable --now podman.socket >/dev/null 2>&1 || {
+    echo "WARN: rootless podman socket not active at ${HOST_PODMAN_SOCK}" >&2
+    echo "      Run: systemctl --user enable --now podman.socket" >&2
+  }
+fi
+
+# Before anything is built or stopped: do the programs in the image run here, and does its
+# podman talk to the one of this machine? Without that no agent starts.
+refuse() {
+  printf 'FATAL: %s\n       An Agenity that is running was not touched.\n' "$1" >&2
+  exit 1
+}
+podman image exists "${IMAGE}" || podman pull "${IMAGE}" >&2 || refuse "there is no image ${IMAGE}. The README says how to build it."
+ASKED=0
+SAID="$(timeout -k 5 60 podman run --rm --network none --entrypoint sh -v "${HOST_PODMAN_SOCK}:/s" "${IMAGE}" \
+  -c 'chepherd version && podman --remote --url unix:///s version' 2>&1)" || ASKED=$?
+if [ "${ASKED}" -ne 0 ]; then
+  case "${ASKED} ${SAID}" in
+    *"API version is too old"*) refuse "${IMAGE} needs podman 4.0 or newer on this machine, which has $(podman --version).
+       Ubuntu has a newer one from 24.04 on. On this machine Agenity runs without its image
+       (README, \"without the images\"): scripts/stop.sh, then
+       agenity run --listen 127.0.0.1:${PORT} --state-dir ~/.local/state/chepherd --cwd ~/repos" ;;
+    124* | 137*) refuse "the podman of this machine gave ${IMAGE} no answer within 60 seconds." ;;
+    *) refuse "${IMAGE} does not work on this machine (exit ${ASKED}):
+$(tail -n 5 <<< "${SAID}" | sed 's/^/       /')" ;;
+  esac
+fi
+
 # Agent-image dependency check — the chepherd daemon spawns sibling
 # containers from ${AGENT_IMAGE}. Without it every spawn dies with
 # the misleading "fork/exec /usr/bin/claude: no such file or
@@ -62,17 +95,6 @@ if [ -z "${NO_HOST_CLAUDE}" ]; then
   if [ -f "${HOME}/.claude.json" ]; then
     CLAUDE_MOUNTS+=(-v "${HOME}/.claude.json:/home/chepherd/.claude.json:ro")
   fi
-fi
-
-# Path to the operator's rootless podman socket. systemd-managed:
-# `systemctl --user enable --now podman.socket` if missing.
-HOST_PODMAN_SOCK="/run/user/$(id -u)/podman/podman.sock"
-if [ ! -S "${HOST_PODMAN_SOCK}" ]; then
-  echo "→ Enabling rootless podman socket (systemctl --user enable --now podman.socket)" >&2
-  systemctl --user enable --now podman.socket >/dev/null 2>&1 || {
-    echo "WARN: rootless podman socket not active at ${HOST_PODMAN_SOCK}" >&2
-    echo "      Run: systemctl --user enable --now podman.socket" >&2
-  }
 fi
 
 mkdir -p "${STATE_DIR}" "${REPOS_DIR}"

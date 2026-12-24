@@ -1,0 +1,23 @@
+name: try-plain-run
+on: {push: {branches: ['try/plain-run-*']}}
+permissions: {contents: read}
+jobs:
+  homes:
+    strategy:
+      fail-fast: false
+      matrix: {os: [ubuntu-22.04, ubuntu-24.04, ubuntu-latest]}
+    name: homes on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Room on the disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+      - uses: actions/checkout@v4
+      - name: The agent image
+        timeout-minutes: 25
+        run: podman build -q -t chepherd-agent:latest -f Dockerfile.agent .
+      - name: Homes
+        timeout-minutes: 20
+        run: python3 .github/try/homes.py

@@ -663,3 +663,32 @@ func TestWithoutContainersNoSessionShowsAPick(t *testing.T) {
 		}
 	}
 }
+
+// An agent that gets a sign-in also gets the note that the first run is done,
+// whatever the machine has: without it claude-code asks for another sign-in.
+func TestAnAgentWithASignInIsNotAskedToSignIn(t *testing.T) {
+	for name, c := range map[string]struct{ machine, want string }{
+		"nobody used claude-code here": {"", `{"hasCompletedOnboarding":true}`},
+		"the file is broken":           {`{"theme":`, `{"hasCompletedOnboarding":true}`},
+		"the file is too long":         {strings.Repeat(" ", 16*mostOfAFile) + `{"theme":"dark"}`, `{"hasCompletedOnboarding":true}`},
+		"the first run is not done":    {`{"hasCompletedOnboarding":false,"theme":"dark"}`, `{"hasCompletedOnboarding":true,"theme":"dark"}`},
+		"only what an agent may know":  {`{"theme":"dark","userID":"u","projects":{"/secret":{}},"mcpServers":{"x":{}}}`, `{"hasCompletedOnboarding":true,"theme":"dark","userID":"u"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			if c.machine != "" {
+				write(t, filepath.Join(home, ".claude.json"), c.machine)
+			}
+			vault := &inMemoryVault{data: map[string]string{"test-token": signIn("mine", time.Hour)}}
+			r := &Runtime{stateDir: t.TempDir(), containerRuntime: &fakeContainerRuntime{}, vault: vault}
+			dir, _, err := r.materializeAgentSecrets(SpawnSpec{Name: "ann", AgentSlug: "claude-code", ClaudeTokenID: "test-token"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(mustRead(t, filepath.Join(dir, "claude-onboarding"))); got != c.want {
+				t.Errorf("the agent's ~/.claude.json is %s, want %s", got, c.want)
+			}
+		})
+	}
+}

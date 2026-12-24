@@ -4,6 +4,10 @@ All notable changes to Agenity (called chepherd until June 2026). Format based o
 
 ## [Unreleased]
 
+### Fixed
+
+- With podman or docker, Claude Code asked every agent to sign in although it had a working account, when nobody had used Claude Code on that machine before. Agenity took the note that the first run is done from your own `~/.claude.json`, and without that file the agents got none.
+
 ## [0.9.7] — 2026-12-24
 
 ### Fixed

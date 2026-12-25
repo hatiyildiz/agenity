@@ -57,7 +57,7 @@ def person(*keys, wait=1):
 def got(words, limit=40):
     """the model got just that as one text"""
     return wait(limit, lambda: words in heard) is True
-def knocks(): return [h for h in heard if 'agenity-knock' in h]
+def knocks(): return [h for h in heard if 'agenity-knock taskID=' in h and '<system-reminder>' not in h]
 def write_to_lea(body): return tool('dev', 'send_to_session', name='lea', body=body)
 def one_more(had, limit): return (wait(limit, lambda: len(knocks()) > had) and knocks()[had:]) or []
 def alone(texts): return len(texts) == 1 and texts[0].startswith('[agenity-knock') and '\n' not in texts[0]

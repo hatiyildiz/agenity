@@ -52,8 +52,8 @@ jobs:
           # the address of no model at all: no agent asks a real one
           printf 'FROM localhost/chepherd:base\nENV ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=made-up\n' | podman build -q -t chepherd:this -f - .
           # and the program of 0.11.0 in the same image
-          mkdir -p $HOME/before; git archive $BEFORE | tar x -C $HOME/before; (cd $HOME/before && CGO_ENABLED=0 go build -o chepherd .)
-          printf 'FROM localhost/chepherd:this\nCOPY chepherd /usr/local/bin/chepherd\n' | podman build -q -t chepherd:before -f - $HOME/before
+          mkdir -p $HOME/before; git archive $BEFORE | tar x -C $HOME/before; (cd $HOME/before && mkdir ../old && CGO_ENABLED=0 go build -o ../old/chepherd .)
+          printf 'FROM localhost/chepherd:this\nCOPY chepherd /usr/local/bin/chepherd\n' | podman build -q -t chepherd:before -f - $HOME/old
           wait $agent || { tail -40 $HOME/agent.txt; exit 1; }
           podman --version; podman info --format '{{.Host.NetworkBackend}}'; df -h / | tail -1
       - run: python3 .github/try/news.py start.sh

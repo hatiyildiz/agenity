@@ -333,4 +333,6 @@ def whole(trial):
     print('BAD:', bad or 'nothing'); sys.exit(bool(bad))
 
 
-if __name__ == '__main__': whole(trial)
+if __name__ == '__main__':
+    if ENGINE and os.path.isdir(STATE): os.rename(STATE, f'{STATE}-{int(time.time())}')  # what news.py left
+    whole(trial)

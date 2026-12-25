@@ -1,6 +1,6 @@
-# The platform's recipe with its change for 0.10.0, and the platform's own checks of the image. Publishes nothing.
+# The platform's recipe with its change for 0.11.0, and the platform's own checks of the image. Publishes nothing.
 name: try-platform-image
-on: {push: {branches: [try/platform-image-4]}}
+on: {push: {branches: [try/platform-image-5]}}
 permissions: {contents: read}
 jobs:
   image:

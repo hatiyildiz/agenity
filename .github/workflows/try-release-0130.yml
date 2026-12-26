@@ -1,0 +1,51 @@
+# Not part of the product: this version with real containers. All data is made up, and it needs no secret.
+name: try-release-0130
+on: {push: {branches: ['try/release-0130*']}}
+permissions: {contents: read}
+env: {BEFORE: 0e5383dbc219b03a2f866ddebfb5c8da56cdb4cd} # version 0.12.3, from which day.py updates
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix: {engine: [podman, docker], trial: [day, join]}
+    name: ${{ matrix.trial }}.py with ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - name: The programs and the image of the agents
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc &
+          mkdir -p $HOME/before $HOME/bin $HOME/repos; git archive $BEFORE | tar x -C $HOME/before
+          (go build -o $HOME/bin/agenity . && cd $HOME/before && go build -o $HOME/bin/agenity-0.12.3 .) & built=$!
+          if [ ${{ matrix.engine }} = docker ]; then sudo mv $(command -v podman) /usr/local/lib/podman-away; fi
+          time ${{ matrix.engine }} build -q -t chepherd-agent:latest -f Dockerfile.agent .
+          wait $built; echo $HOME/bin >> $GITHUB_PATH; df -h / | tail -1
+      - run: python3 .github/try/${{ matrix.trial }}.py ${{ matrix.engine }}
+  start:
+    name: scripts/start.sh with the new image, with and without a network plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - name: The dashboard and the images
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc &
+          # scripts/start.sh looks here for the plugins of the older network; podman on this machine uses netavark and needs none of them
+          for d in /opt/cni/bin /usr/lib/cni /usr/libexec/cni; do if [ -d $d ]; then sudo mv $d $d-away; fi; done
+          podman build -q -t chepherd-agent:latest -f Dockerfile.agent . > $HOME/agent.txt 2>&1 & agent=$!
+          (cd web && npm ci --silent && npm run build > /dev/null)
+          time podman build -q -t chepherd:base -f Containerfile .
+          # the address of no model at all: no agent asks a real one
+          printf 'FROM localhost/chepherd:base\nENV ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=made-up\n' | podman build -q -t chepherd:this -f - .
+          wait $agent || { tail -40 $HOME/agent.txt; exit 1; }
+          podman --version; podman info --format '{{.Host.NetworkBackend}}'; df -h / | tail -1
+      - run: python3 .github/try/join.py start.sh

@@ -1,0 +1,23 @@
+# Not part of the product: this version in a real cluster. All data is made up, and it needs no secret.
+name: try-kube
+on: {push: {branches: ['try/release-0*']}}
+permissions: {contents: read}
+jobs:
+  kube:
+    name: agents and the voice in a real cluster
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: The images and the cluster
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc &
+          docker build -q -t agenity.test/agent:try -f Dockerfile.agent . > $HOME/agent.txt 2>&1 & agent=$!
+          docker build -q -t agenity.test/agenity:try -f Containerfile .
+          wait $agent || { tail -40 $HOME/agent.txt; exit 1; }
+          kind version; helm version --short; kind create cluster --wait 120s
+          kind load docker-image agenity.test/agent:try agenity.test/agenity:try
+          kubectl version; df -h / | tail -1
+      - run: python3 .github/try/kube.py

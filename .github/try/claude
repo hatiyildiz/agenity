@@ -1,0 +1,9 @@
+#!/bin/bash
+[ "$1" = --version ] && { echo "2.1.357 (Claude Code)"; exit; }
+stty raw -echo; b=; echo -ne "ready\r\n> "; R=$(echo -ne "\r"); D=$(echo -ne "\x7f")
+echo -e "\x1b]8;;https://claude.ai/oauth/authorize?code=true&client_id=standin&state=abc\x07link\x1b]8;;\x07\r"
+while c=$(dd bs=1 count=1 2>/dev/null; echo x); c=${c%x}; do [ -z "$c" ] && exit
+if [ "$c" = "$R" ]; then echo -ne "\r\ngot [$b]\r\n> "; b=
+elif [ "$c" = "$D" ]; then b=${b%?}; echo -ne "\b \b"
+else b=$b$c; echo -n "$c"; fi
+done

@@ -1,0 +1,44 @@
+name: try-iphone
+on: { push: { branches: ['try/iphone-*'] } }
+permissions: { contents: read }
+jobs:
+  walk:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { phone: 'iPhone 16', ios: '18.5', xcode: '16.4' }
+          - { phone: 'iPhone SE (3rd generation)', ios: '18.5', xcode: '16.4' }
+          - { phone: 'iPhone 17', ios: '26.2', xcode: '26.2' }
+    runs-on: macos-15
+    timeout-minutes: 45
+    env: { DEVELOPER_DIR: '/Applications/Xcode_${{ matrix.xcode }}.app' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: the simulator starts, while the program is built
+        run: |
+          U=$(xcrun simctl create walk "${{ matrix.phone }}" "com.apple.CoreSimulator.SimRuntime.iOS-$(echo ${{ matrix.ios }} | tr . -)"); echo "UD=$U" >> $GITHUB_ENV
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          xcrun simctl boot $U; open -a Simulator --args -CurrentDeviceUDID $U
+          (npm i -g appium@3 && appium driver install xcuitest) > appium-install.txt 2>&1 &
+          (cd web && npm ci --no-audit --no-fund && npm run build) > web.txt 2>&1 || { tail -30 web.txt; exit 1; }
+          go run ./scripts/third-party-notices && go build -tags dashboard -o chepherd .
+          wait; tail -3 appium-install.txt; xcrun simctl bootstatus $U -b | tail -1
+      - name: Agenity, with a stand-in for Claude
+        run: |
+          mkdir -p $HOME/bin $HOME/.claude; cp .github/try/claude $HOME/bin/claude; chmod 755 $HOME/bin/claude; claude=$HOME/bin/claude; $claude --version
+          echo '{"claudeAiOauth":{"accessToken":"made-up","refreshToken":"made-up","expiresAt":4102444800000,"scopes":["user:inference"],"subscriptionType":"max"}}' > $HOME/.claude/.credentials.json
+          PATH=$HOME/bin:$PATH CHEPHERD_AUTH_MODE=none nohup ./chepherd run --headless --listen 127.0.0.1:8080 --no-shepherd --agent claude-code > agenity.txt 2>&1 &
+          nohup appium --log-level warn > appium.txt 2>&1 &
+          sleep 12; curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/app/; curl -s http://127.0.0.1:4723/status
+      - name: the walk
+        run: python3 .github/try/iphone_walk.py $UD
+      - if: always()
+        run: tail -40 agenity.txt; tail -30 appium.txt; cp agenity.txt appium.txt out/ || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'walk-${{ matrix.phone }}', path: out, retention-days: 3 }

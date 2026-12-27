@@ -1,0 +1,27 @@
+# Not part of the product: this version with real containers. All data is made up, and it needs no secret.
+name: try-day
+on: {push: {branches: ['try/release-0*']}}
+permissions: {contents: read}
+env: {BEFORE: 9b1a61ed524131714a5d6d4e7dd4cfb3d6e4ba11} # version 0.17.0, from which day.py updates
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix: {engine: [podman, docker], trial: [day, claude_lead]}
+    name: ${{ matrix.trial }}.py with ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - name: The programs and the image of the agents
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc &
+          mkdir -p $HOME/before $HOME/bin $HOME/repos; git archive $BEFORE | tar x -C $HOME/before
+          (go build -o $HOME/bin/agenity . && cd $HOME/before && go build -o $HOME/bin/agenity-0.17.0 .) & built=$!
+          if [ ${{ matrix.engine }} = docker ]; then sudo mv $(command -v podman) /usr/local/lib/podman-away; fi
+          time ${{ matrix.engine }} build -q -t chepherd-agent:latest -f Dockerfile.agent .
+          wait $built; echo $HOME/bin >> $GITHUB_PATH; df -h / | tail -1
+      - run: python3 .github/try/${{ matrix.trial }}.py ${{ matrix.engine }}

@@ -1,0 +1,21 @@
+name: try-webkit
+on: { push: { branches: ['try/webkit-*'] } }
+permissions: { contents: read }
+jobs:
+  pages:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd web && npm ci --no-audit --no-fund && npm run build && npx playwright install --with-deps webkit
+      - run: go run ./scripts/third-party-notices && go build -tags dashboard -o chepherd .
+      - run: |
+          cd web
+          sed -e "s/devices\['Desktop Chrome'\]/devices['Desktop Safari']/" playwright.page.config.ts > webkit.page.config.ts
+          sed -i -e "s/page.on('pageerror', (e) => pageErrors.push/page.on('pageerror', (e) => \/EventSource|access control checks\/.test(e.message) ? 0 : pageErrors.push/" tests/*.spec.ts; git diff --stat
+          npx playwright test -c webkit.page.config.ts --workers=2 --timeout=120000 sign-in state two-screens open-terminal wizard

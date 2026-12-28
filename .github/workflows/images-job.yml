@@ -1,0 +1,34 @@
+# Not part of the product: the images of a version, built and started as release-images.yml does it, and pushed only to a registry in the job.
+name: try-images
+on: {push: {branches: ['try/release-0*']}}
+permissions: {contents: read}
+jobs:
+  agent:
+    strategy:
+      fail-fast: false
+      matrix: {machine: [ubuntu-latest, ubuntu-24.04-arm]}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: podman build --pull -f Dockerfile.agent -t agent:try .
+      - run: |
+          podman run --rm --network none agent:try sh -c \
+            'agenity version && agenity elsewhere --help && claude --version && opencode --version && git --version && curl --version && grep disableRemoteControl /etc/claude-code/managed-settings.json'
+      - name: Two kinds under one name, in a registry of this job
+        run: |
+          podman run -d --name reg -p 127.0.0.1:5000:5000 docker.io/library/registry:2; sleep 3
+          podman tag agent:try localhost:5000/agent:try-amd64; podman push --tls-verify=false localhost:5000/agent:try-amd64
+          podman manifest create both
+          podman manifest add --tls-verify=false both docker://localhost:5000/agent:try-amd64
+          podman manifest push --tls-verify=false --all --digestfile digest both docker://localhost:5000/agent:try
+          cat digest
+  hub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          podman build --pull -f Dockerfile.hub --build-arg "VERSION=v0.18.1" -t hub:try .
+          timeout 60 podman run --rm --network none hub:try --help
+          podman run -d --name hub -p 127.0.0.1:8443:8443 hub:try; sleep 3; podman logs hub; curl -s -m 10 http://127.0.0.1:8443/healthz | grep v0.18.1

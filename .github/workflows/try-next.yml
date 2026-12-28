@@ -1,0 +1,73 @@
+# Not part of the product: this version with real containers. All data is made up, and it needs no secret.
+name: try-next
+on: {push: {branches: ['try/release-0*']}}
+permissions: {contents: read}
+env: {BEFORE: 9b1a61ed524131714a5d6d4e7dd4cfb3d6e4ba11} # version 0.17.0, from which day.py updates
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix: {engine: [podman, docker], trial: [day, join, lead, claude_lead, claude_shift]}
+    name: ${{ matrix.trial }}.py with ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - name: The programs and the image of the agents
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc &
+          mkdir -p $HOME/before $HOME/bin $HOME/repos; git archive $BEFORE | tar x -C $HOME/before
+          (go build -o $HOME/bin/agenity . && cd $HOME/before && go build -o $HOME/bin/agenity-0.17.0 .) & built=$!
+          if [ ${{ matrix.engine }} = docker ]; then sudo mv $(command -v podman) /usr/local/lib/podman-away; fi
+          time ${{ matrix.engine }} build -q -t chepherd-agent:latest -f Dockerfile.agent .
+          wait $built; echo $HOME/bin >> $GITHUB_PATH; df -h / | tail -1
+      - run: python3 .github/try/${{ matrix.trial }}.py ${{ matrix.engine }}
+  start:
+    name: scripts/start.sh with the new image, with and without a network plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - name: The dashboard and the images
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc &
+          # scripts/start.sh looks here for the plugins of the older network; podman on this machine uses netavark and needs none of them
+          for d in /opt/cni/bin /usr/lib/cni /usr/libexec/cni; do if [ -d $d ]; then sudo mv $d $d-away; fi; done
+          podman build -q -t chepherd-agent:latest -f Dockerfile.agent . > $HOME/agent.txt 2>&1 & agent=$!
+          (cd web && npm ci --silent && npm run build > /dev/null)
+          time podman build -q -t chepherd:base -f Containerfile .
+          # the address of no model at all: no agent asks a real one
+          printf 'FROM localhost/chepherd:base\nENV ANTHROPIC_BASE_URL=http://127.0.0.1:9 ANTHROPIC_AUTH_TOKEN=made-up\n' | podman build -q -t chepherd:this -f - .
+          wait $agent || { tail -40 $HOME/agent.txt; exit 1; }
+          podman --version; podman info --format '{{.Host.NetworkBackend}}'; df -h / | tail -1
+      - run: python3 .github/try/join.py start.sh
+  voice:
+    strategy: {fail-fast: false, matrix: {engine: [podman, docker], os: [ubuntu-24.04, ubuntu-24.04-arm]}}
+    name: the small voice with ${{ matrix.engine }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27', cache: false}
+      - run: go test -count=1 -v -timeout 20m -run TestTheRealSmallVoice ./internal/runtime
+        env: {AGENITY_TRY_VOICE: '${{ matrix.engine }}'}
+  tickets:
+    name: a ticket at the real GitHub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: read, issues: write}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27", cache: false}
+      - run: go test -count=1 -v -run TestATicketGoesTheSameWayAtTheRealGitHub ./internal/board
+        env: {AGENITY_TEST_GITHUB: "https://github.com/${{ github.repository }}", AGENITY_TEST_GITHUB_TOKEN: "${{ github.token }}", AGENITY_TEST_GITHUB_USER: "${{ github.repository_owner }}"}

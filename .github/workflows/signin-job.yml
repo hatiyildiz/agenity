@@ -1,0 +1,25 @@
+# Not part of the product: a person signs in at a real Gitea, and agents in real containers push with it. All data is made up, and it needs no secret.
+name: try-signin
+on: {push: {branches: ["try/release-0*"]}}
+permissions: {contents: read}
+jobs:
+  signin:
+    strategy: {fail-fast: false, matrix: {engine: [podman, docker]}}
+    name: the sign-in at a Git server with ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27", cache: false}
+      - name: The program with its page, and the image of the agents
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc &
+          mkdir -p $HOME/bin $HOME/repos
+          (cd web && npm ci --silent && npm run build > /dev/null && cd .. && go build -tags dashboard -o $HOME/bin/agenity .) & built=$!
+          if [ ${{ matrix.engine }} = docker ]; then sudo mv $(command -v podman) /usr/local/lib/podman-away; fi
+          time ${{ matrix.engine }} build -q -t chepherd-agent:latest -f Dockerfile.agent .
+          wait $built; echo $HOME/bin >> $GITHUB_PATH
+      - run: python3 .github/try/signin.py ${{ matrix.engine }}
